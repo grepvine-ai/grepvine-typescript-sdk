@@ -123,6 +123,7 @@ import type {
   RevokeApiKeyResponses,
   RevokeConnectionErrors,
   RevokeConnectionResponses,
+  SearchFrom,
   StartDeviceAuthorizationErrors,
   StartDeviceAuthorizationResponses,
   TransferOrganizationOwnershipErrors,
@@ -334,7 +335,7 @@ export class Account extends HeyApiClient {
   /**
    * Create a user session
    *
-   * Signs in with a username or email address and a password, and starts a browser session: the response sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that cookie must send. A 401 means the credentials were not accepted. Programs authenticate with an API key instead.
+   * Signs in with a username or email address and a password, and starts a browser session: the response sets the session cookie and returns, in X-Csrf-Token, the token every state change made with that cookie must send. A 401 means the credentials were not accepted. After too many refused attempts for one account or from one address, sign-in answers 429 with Retry-After, even with the right password: wait that long and retry. Programs authenticate with an API key instead.
    */
   public login<ThrowOnError extends boolean = true>(
     parameters: {
@@ -2663,6 +2664,7 @@ export class Documents extends HeyApiClient {
       key: string;
       metadata?: Metadata;
       content: Blob | File;
+      search_from?: SearchFrom;
     },
     options?: Options<never, ThrowOnError>,
   ): RequestResult<
@@ -2684,6 +2686,7 @@ export class Documents extends HeyApiClient {
             { in: "body", key: "key" },
             { in: "body", key: "metadata" },
             { in: "body", key: "content" },
+            { in: "body", key: "search_from" },
           ],
         },
       ],
@@ -2860,7 +2863,12 @@ export class Documents extends HeyApiClient {
    * way is searchable. Store binary content, or a document over 16 MiB, with the
    * single-document endpoint. The body may be sent with `Content-Encoding: gzip`; the service decodes it
    * before applying the limits below, and answers any other content encoding with 415
-   * `unsupported_content_encoding`.
+   * `unsupported_content_encoding`. The body, after decoding, is at most 128 MiB; a larger one is
+   * refused with 413 `request_too_large`. More than 2,048 documents, 16 MiB of combined content, or one
+   * line over 64 MiB is refused with 413 `batch_too_large`.
+   * A document the service refuses, such as one whose metadata is over its limits, fails the whole batch
+   * before any document is stored: the 400 names that document in an `invalid_document` detail, and the
+   * client fixes it and sends the batch again.
    *
    */
   public putBatch<ThrowOnError extends boolean = true>(
@@ -2930,7 +2938,8 @@ export class Documents extends HeyApiClient {
    *
    * Deletes up to 2,048 documents. Each document is deleted on its own: a document that does not
    * exist or whose precondition fails is not deleted, the others are, and the result of each document
-   * says which happened. Retrying with the same Idempotency-Key returns the same results.
+   * says which happened. Retrying with the same Idempotency-Key returns the same results. The body is
+   * at most 128 MiB; a larger one is refused with 413 `request_too_large`.
    *
    */
   public deleteBatch<ThrowOnError extends boolean = true>(

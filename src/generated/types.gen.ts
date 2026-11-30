@@ -30,7 +30,9 @@ export type Error = {
  * One piece of information about an error. `type` names what it is and which `metadata` keys it carries;
  * clients ignore types they do not know. `missing_permission`: the API key lacks the permission
  * `metadata.permission` names. `agent_missing_permission`: the agent lacks the permission
- * `metadata.permission` names; one of its managers can grant it.
+ * `metadata.permission` names; one of its managers can grant it. `invalid_document`: a batch was refused for
+ * one of its documents. `metadata.index` is the document's 0-based position in the request, `metadata.key` its key
+ * when the key is valid, and `metadata.limit` is `metadata_bytes` when its metadata is over 64 KiB.
  *
  */
 export type ErrorDetail = {
@@ -1293,13 +1295,14 @@ export type PutDocumentForm = {
    */
   key: string;
   /**
-   * The document's metadata as a JSON object, at most 64 fields. Optional.
+   * The document's metadata as a JSON object: at most 64 fields and 64 KiB as JSON. Optional.
    */
   metadata?: Metadata;
   /**
    * The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable; other content is stored without being searchable.
    */
   content: Blob | File;
+  search_from?: SearchFrom;
 };
 
 /**
@@ -1315,7 +1318,7 @@ export type PutObjectRecord = {
    */
   content: string;
   /**
-   * The document's metadata, at most 64 fields. Optional.
+   * The document's metadata: at most 64 fields and 64 KiB as JSON. Optional; null is the same as leaving it out.
    */
   metadata?: Metadata;
   /**
@@ -1326,7 +1329,18 @@ export type PutObjectRecord = {
    * Set to `*` to store the document only if no document has this key yet; otherwise its result has the error `precondition_failed`.
    */
   if_none_match?: "*";
+  search_from?: SearchFrom;
 };
+
+/**
+ * Where a search starts matching the document. `start` (the default) searches every line.
+ * `frontmatter` starts after a leading frontmatter block: a first line of `---` and a closing line of
+ * `---` or `...`, ending within the first 64 KiB and followed by at least one more line. A document
+ * without such a block is searched whole. The document is stored and returned unchanged, and results
+ * report its own line numbers; the lines before the start never match. Optional.
+ *
+ */
+export type SearchFrom = "start" | "frontmatter";
 
 /**
  * One document of a batch to delete.
@@ -1408,6 +1422,10 @@ export type DocumentSummary = {
    * Whether a search can match this document. False for content that is not valid UTF-8 or is over 100 MiB; such a document is stored and served but never returned by a query.
    */
   searchable: boolean;
+  /**
+   * The first line a search can match: 1 unless the document was stored with `search_from: frontmatter` and has a frontmatter block, and 0 when it is not searchable.
+   */
+  search_from_line: number;
 };
 
 /**
@@ -1701,7 +1719,7 @@ export type RegisterUserErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1727,7 +1745,7 @@ export type GetAuthOptionsData = {
 
 export type GetAuthOptionsErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1766,7 +1784,7 @@ export type CheckInvitationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1798,7 +1816,7 @@ export type GetUsernameAvailabilityData = {
 
 export type GetUsernameAvailabilityErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1841,7 +1859,7 @@ export type LoginErrors = {
    */
   401: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1866,7 +1884,7 @@ export type LogoutData = {
 
 export type LogoutErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1895,7 +1913,7 @@ export type GetCurrentUserErrors = {
    */
   401: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1938,7 +1956,7 @@ export type ChangePasswordErrors = {
    */
   401: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -1988,7 +2006,7 @@ export type StartDeviceAuthorizationData = {
 
 export type StartDeviceAuthorizationErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2031,7 +2049,7 @@ export type GetDeviceAuthorizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2074,7 +2092,7 @@ export type ApproveDeviceAuthorizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2113,7 +2131,7 @@ export type DenyDeviceAuthorizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2148,11 +2166,11 @@ export type PollDeviceTokenData = {
 
 export type PollDeviceTokenErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   400: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2183,7 +2201,7 @@ export type ListConnectionsErrors = {
    */
   403: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2223,7 +2241,7 @@ export type RevokeConnectionErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2259,7 +2277,7 @@ export type ListApiKeysData = {
 
 export type ListApiKeysErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2307,7 +2325,7 @@ export type CreateApiKeyData = {
 
 export type CreateApiKeyErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2342,7 +2360,7 @@ export type RevokeApiKeyErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2377,7 +2395,7 @@ export type ListOrganizationsData = {
 
 export type ListOrganizationsErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2416,7 +2434,7 @@ export type CreateOrganizationErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2452,7 +2470,7 @@ export type DeleteOrganizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2485,7 +2503,7 @@ export type GetOrganizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2533,7 +2551,7 @@ export type UpdateOrganizationErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2574,7 +2592,7 @@ export type ListOrganizationMembersData = {
 
 export type ListOrganizationMembersErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2618,7 +2636,7 @@ export type AddOrganizationMemberData = {
 
 export type AddOrganizationMemberErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2654,7 +2672,7 @@ export type RemoveOrganizationMemberData = {
 
 export type RemoveOrganizationMemberErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2698,7 +2716,7 @@ export type UpdateOrganizationMemberData = {
 
 export type UpdateOrganizationMemberErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2738,7 +2756,7 @@ export type TransferOrganizationOwnershipData = {
 
 export type TransferOrganizationOwnershipErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2787,7 +2805,7 @@ export type ListAgentsErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2837,7 +2855,7 @@ export type CreateAgentErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2880,7 +2898,7 @@ export type DeleteAgentErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2923,7 +2941,7 @@ export type GetAgentErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -2982,7 +3000,7 @@ export type UpdateAgentErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3029,7 +3047,7 @@ export type RemoveAgentManagerErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3081,7 +3099,7 @@ export type AddAgentManagerErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3125,7 +3143,7 @@ export type ListAgentSecretsErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3181,7 +3199,7 @@ export type CreateAgentSecretErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3229,7 +3247,7 @@ export type RevokeAgentSecretErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3278,7 +3296,7 @@ export type GetOrganizationUsageErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3323,7 +3341,7 @@ export type ListIndexesData = {
 
 export type ListIndexesErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3374,7 +3392,7 @@ export type CreateIndexErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3413,7 +3431,7 @@ export type DeleteIndexErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3449,7 +3467,7 @@ export type GetIndexErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3499,7 +3517,7 @@ export type UpdateIndexErrors = {
    */
   404: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3551,7 +3569,7 @@ export type ListDocumentsData = {
 
 export type ListDocumentsErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3578,13 +3596,14 @@ export type PutDocumentData = {
      */
     key: string;
     /**
-     * The document's metadata as a JSON object, at most 64 fields. Optional.
+     * The document's metadata as a JSON object: at most 64 fields and 64 KiB as JSON. Optional.
      */
     metadata?: Metadata;
     /**
      * The document bytes, at most 1 GiB. Valid UTF-8 of at most 100 MiB is searchable; other content is stored without being searchable.
      */
     content: Blob | File;
+    search_from?: SearchFrom;
   };
   headers?: {
     /**
@@ -3624,7 +3643,7 @@ export type PutDocumentErrors = {
    */
   412: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3681,7 +3700,7 @@ export type DeleteDocumentErrors = {
    */
   412: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3735,7 +3754,7 @@ export type GetDocumentErrors = {
    */
   416: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3787,7 +3806,7 @@ export type PutObjectsErrors = {
    */
   409: Error;
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3835,7 +3854,7 @@ export type DeleteObjectsData = {
 
 export type DeleteObjectsErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };
@@ -3915,7 +3934,7 @@ export type QueryIndexData = {
 
 export type QueryIndexErrors = {
   /**
-   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support.
+   * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
   default: Error;
 };

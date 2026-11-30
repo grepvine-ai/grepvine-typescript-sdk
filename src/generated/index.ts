@@ -334,6 +334,7 @@ export type {
   RevokeConnectionResponse,
   RevokeConnectionResponses,
   Role,
+  SearchFrom,
   SecretId,
   SignupMode,
   StaffRole,
