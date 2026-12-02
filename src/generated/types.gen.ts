@@ -582,7 +582,7 @@ export type Permission =
 export type Permissions = Array<Permission>;
 
 /**
- * The indexes a key reaches, by name, in the key's one organization. Omitted for every index of its organizations, including indexes created later. A request names at least one; a key's list is empty once every index it named is deleted.
+ * The indexes a key reaches, by name, in the key's one organization. Omitted for every index of its organizations, including indexes created later. An empty list reaches no index. A request may send one, and a list becomes empty once every index it named is deleted.
  */
 export type IndexScope = Array<IndexName>;
 
@@ -1423,9 +1423,9 @@ export type DocumentSummary = {
    */
   searchable: boolean;
   /**
-   * The first line a search can match: 1 unless the document was stored with `search_from: frontmatter` and has a frontmatter block, and 0 when it is not searchable.
+   * The first line a search can match, present only when the document was stored with `search_from: frontmatter` and its search starts after its frontmatter block. Absent, search starts at line 1.
    */
-  search_from_line: number;
+  search_from_line?: number;
 };
 
 /**

@@ -302,7 +302,7 @@ export class Account extends HeyApiClient {
   /**
    * Check whether a username is available
    *
-   * Reports whether an account can register this username now. Accounts and organizations share one namespace, so a name either one holds, in any case, is taken. The answer can change before the name is registered.
+   * Reports whether an account can register this username now. Accounts and organizations share one namespace, so a name either one holds, in any case, is taken. The answer can change before the name is registered. After too many checks from one address, this answers 429 with Retry-After: wait that long and retry, or let registration decide.
    */
   public usernameAvailability<ThrowOnError extends boolean = true>(
     parameters: {
@@ -505,7 +505,7 @@ export class DeviceLogin extends HeyApiClient {
   /**
    * Start device authorization
    *
-   * Starts signing in a device, such as the command-line client, without entering a password on it. Show the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key, with `agent_secret` and none of the key's fields.
+   * Starts signing in a device, such as the command-line client, without entering a password on it. Show the user `user_code` and send them to `verification_uri` (or `verification_uri_complete`) to approve it in a signed-in browser, then poll for the API key with `device_code`. The authorization expires after `expires_in` seconds. A device may ask for a new secret of an agent instead of an API key, with `agent_secret` and none of the key's fields. After too many authorizations are started from one address, this answers 429 with Retry-After: wait that long and retry.
    */
   public start<ThrowOnError extends boolean = true>(
     parameters?: {
