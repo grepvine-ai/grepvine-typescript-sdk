@@ -189,7 +189,7 @@ export class Account extends HeyApiClient {
   /**
    * Register a local user
    *
-   * A 409 has code `username_taken` when an account or an organization already holds the username, and code `email_taken` when an account already uses the email address. A 403 has code `invitation_required` when registration is by invitation and the request carries none, and code `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired. A valid invitation is accepted with the registration, and the account joins the organization it names, if any.
+   * A 409 has code `username_taken` when an account or an organization already holds the username, and code `email_taken` when an account already uses the email address. A 403 has code `invitation_required` when registration is by invitation and the request carries none, and code `invitation_invalid` when the invitation it carries was already used, was withdrawn or has expired. A valid invitation is accepted with the registration, and the account joins the organization it names, if any. After too many refused invitations from one address, this answers 429 with Retry-After: wait that long and retry.
    */
   public register<ThrowOnError extends boolean = true>(
     parameters: {
@@ -264,7 +264,7 @@ export class Account extends HeyApiClient {
   /**
    * Check an invitation
    *
-   * Reports what a pending invitation offers, so the registration form can show it. The token travels in the body, never in the URL. An invitation that was used, withdrawn or has expired is not found.
+   * Reports what a pending invitation offers, so the registration form can show it. The token travels in the body, never in the URL. An invitation that was used, withdrawn or has expired is not found. After too many invitations from one address are not found, this answers 429 with Retry-After: wait that long and retry.
    */
   public checkInvitation<ThrowOnError extends boolean = true>(
     parameters: {
