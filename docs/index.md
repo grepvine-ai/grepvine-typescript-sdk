@@ -477,8 +477,7 @@ attempt fails, requests go on with the current token, also when the failure
 comes up to half a minute late; if it fails later, or the service refused the
 token meanwhile, the client exchanges again with retries. An exchange with
 retries, made in the token's last minute or with no token to keep, throws its
-error when it fails. A request tries to renew a due token when it is built and
-again before it is sent; after two renewals in a row failed, requests use the
+error when it fails. After two renewals in a row failed, requests use the
 current token without trying again until its last minute.
 
 A call given its own `fetch` is signed with the current token but goes through

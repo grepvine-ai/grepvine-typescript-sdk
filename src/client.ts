@@ -106,11 +106,12 @@ function agentToken(
   // wait after a 429, limited to the time left before it can no longer be
   // kept: a failure then leaves it in use. Otherwise the exchange is retried
   // like any other request.
-  const exchange = async (once: boolean) => {
+  // `left`: milliseconds the current token can still be kept, for an early
+  // renewal in one attempt limited to them; undefined for one with retries.
+  const exchange = async (left?: number) => {
     // When the attempt that got the answer was sent: the token's times count
     // from there, not from before earlier attempts and pauses.
     let sentAt = Date.now();
-    const left = keepUntil - sentAt;
     const response = await send(
       new Request(url, {
         method: "POST",
@@ -123,9 +124,9 @@ function agentToken(
       }),
       {
         once:
-          once && left > 0
-            ? { timeout: Math.max(1, Math.floor(left)) }
-            : undefined,
+          left === undefined
+            ? undefined
+            : { timeout: Math.max(1, Math.floor(left)) },
         onAttempt: (at) => (sentAt = at),
       },
     );
@@ -185,9 +186,10 @@ function agentToken(
   // for half a minute more. One that fails later, or after a refusal dropped
   // the token meanwhile, is followed at once by an exchange with retries.
   const renew = async (): Promise<string> => {
-    const once = Date.now() < keepUntil;
+    const left = keepUntil - Date.now();
+    const once = left > 0;
     try {
-      return await exchange(once);
+      return await exchange(once ? left : undefined);
     } catch (error) {
       failures += 1;
       if (keepUntil && Date.now() < keepUntil + (once ? 30_000 : 0)) {
@@ -195,7 +197,7 @@ function agentToken(
       }
       if (!once) throw error;
     }
-    return exchange(false);
+    return exchange();
   };
   // Requests waiting for the same exchange share its outcome, the fallback
   // to the current token included.
@@ -408,11 +410,12 @@ export class GrepvineClient extends GrepvineApi {
 
     client.interceptors.request.use(async (request, opts) => {
       // An operation that takes a bearer token gets the agent token, as it
-      // would the API key, replacing a header given to the call. Signed before
-      // any fetch, a fetch given to one call included.
+      // would the API key, replacing a header given to the call. The client's
+      // fetch signs each attempt as it is sent; a fetch given to one call gets
+      // the request signed here, once.
       if (agent && !session.cookies.length && takesBearer(opts.security)) {
         agent.claim(request);
-        await agent.sign(request, request.signal);
+        if (opts.fetch !== send) await agent.sign(request, request.signal);
       }
       if (session.cookies.length) {
         request.headers.set("Cookie", session.cookies.join("; "));

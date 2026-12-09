@@ -118,20 +118,18 @@ const invalidClient = () =>
 it("keeps the current token when renewing it fails", async () => {
   // As botocore does in its advisory window: requests waiting for a renewal
   // that failed go on with the current token while more than a minute of its
-  // lifetime is left, and the next attempt to sign exchanges again.
+  // lifetime is left, and the next request exchanges again.
   vi.useFakeTimers({ toFake: ["Date"] });
   const { state, bearers, get } = agent();
   await get();
   vi.advanceTimersByTime(721_000);
-  // The renewal fails when the requests are built; signed again as they are
-  // sent, they renew.
   state.exchanges = [invalidClient()];
   await Promise.all([get(), get(), get()]);
   await get();
   expect(state.tokens).toBe(2);
   expect(await bearers()).toEqual([
-    "Bearer gvt_1",
-    ...Array(4).fill("Bearer gvt_2"),
+    ...Array(4).fill("Bearer gvt_1"),
+    "Bearer gvt_2",
   ]);
 });
 
@@ -158,7 +156,7 @@ it("keeps the token without trying after two failed renewals", async () => {
 
 it("renews early in one attempt, without waiting after a 429", async () => {
   // While the token can be kept, renewing it is one attempt with no wait
-  // after a 429; signed when built and as sent, the first request makes two.
+  // after a 429; each request is signed once, as it is sent.
   vi.useFakeTimers({ toFake: ["Date"] });
   const { state, requests, bearers, get } = agent();
   const exchanges = () =>
@@ -170,8 +168,10 @@ it("renews early in one attempt, without waiting after a 429", async () => {
     apiError(429, "rate_limited", { "Retry-After": "30" }),
   ];
   await within(1_000, get());
+  expect(exchanges()).toBe(2);
+  await within(1_000, get());
   expect(exchanges()).toBe(3);
-  expect(await bearers()).toEqual(["Bearer gvt_1", "Bearer gvt_1"]);
+  expect(await bearers()).toEqual(Array(3).fill("Bearer gvt_1"));
 });
 
 /** A service whose token endpoint answers only when the request is aborted. */
@@ -200,23 +200,25 @@ function hangingExchange() {
 const hung = { on: false };
 
 it("limits an early renewal to the time the token can be kept", async () => {
-  // 150 ms before the token's last minute, with 100 ms per attempt, a token
-  // endpoint that never answers is given up when the request is built, then
-  // again when it is sent, at the time limit: the token is kept both times.
+  // Shortly before the token's last minute, with 100 ms per attempt, a token
+  // endpoint that never answers is given up at the time limit, and the
+  // request goes with the token, also when that limit ends in the last minute.
   vi.useFakeTimers({ toFake: ["Date"] });
-  hung.on = false;
-  const { client, requests } = hangingExchange();
-  const get = () => client.organizations.get({ organization: "acme" });
-  await get();
-  vi.advanceTimersByTime(840_000 - 150);
-  hung.on = true;
-  await within(2_000, get());
-  const data = requests.filter((r) => !r.url.endsWith("/oauth/token"));
-  expect(data.map((r) => r.headers.get("Authorization"))).toEqual([
-    "Bearer gvt_1",
-    "Bearer gvt_1",
-  ]);
-  expect(requests.length - data.length).toBe(3);
+  for (const before of [150, 50]) {
+    hung.on = false;
+    const { client, requests } = hangingExchange();
+    const get = () => client.organizations.get({ organization: "acme" });
+    await get();
+    vi.advanceTimersByTime(840_000 - before);
+    hung.on = true;
+    await within(2_000, get());
+    const data = requests.filter((r) => !r.url.endsWith("/oauth/token"));
+    expect(data.map((r) => r.headers.get("Authorization"))).toEqual([
+      "Bearer gvt_1",
+      "Bearer gvt_1",
+    ]);
+    expect(requests.length - data.length).toBe(2);
+  }
 });
 
 it("exchanges in full when an early renewal fails well past its limit", async () => {
