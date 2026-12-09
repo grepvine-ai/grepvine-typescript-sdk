@@ -19,7 +19,13 @@ afterEach(() => {
 
 /** A service that exchanges SECRET for numbered tokens and answers other requests. */
 function agent() {
-  const state = { tokens: 0, refuse: "", refuseAll: false };
+  // delays: milliseconds before answering each next data request, in arrival order.
+  const state = {
+    tokens: 0,
+    refuse: "",
+    refuseAll: false,
+    delays: [] as number[],
+  };
   const { client, requests } = fakeClient(
     async (request) => {
       if (new URL(request.url).pathname === "/oauth/token") {
@@ -34,6 +40,8 @@ function agent() {
           scope: "search read",
         });
       }
+      const delay = state.delays.shift() ?? 0;
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       if (
         state.refuseAll ||
         request.headers.get("Authorization") === state.refuse
@@ -196,6 +204,43 @@ it("lets concurrent requests share one exchange", async () => {
   await Promise.all(Array.from({ length: 8 }, get));
   expect(state.tokens).toBe(1);
   expect(await bearers()).toEqual(Array(8).fill("Bearer gvt_1"));
+});
+
+it("lets concurrent requests share one renewal", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, bearers, get } = agent();
+  await get();
+  vi.advanceTimersByTime(840_000);
+  await Promise.all(Array.from({ length: 8 }, get));
+  expect(state.tokens).toBe(2);
+  expect(await bearers()).toEqual([
+    "Bearer gvt_1",
+    ...Array(8).fill("Bearer gvt_2"),
+  ]);
+});
+
+it("lets requests refused together share one exchange", async () => {
+  const { state, bearers, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  await Promise.all(Array.from({ length: 8 }, get));
+  expect(state.tokens).toBe(2);
+  expect((await bearers()).filter((b) => b === "Bearer gvt_2")).toHaveLength(8);
+});
+
+it("keeps the new token when a replaced one is refused late", async () => {
+  // Both requests carry gvt_1. The fast one is refused, renews to gvt_2 and
+  // succeeds; the slow one is refused only afterwards, and must not drop gvt_2
+  // and exchange again.
+  const { state, bearers, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  state.delays = [200, 10];
+  await Promise.all([get(), get()]);
+  expect(state.tokens).toBe(2);
+  expect(await bearers()).toEqual(
+    [1, 1, 1, 2, 2].map((n) => `Bearer gvt_${n}`),
+  );
 });
 
 it("takes the secret from the environment over a key in the file", () => {
