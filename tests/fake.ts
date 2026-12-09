@@ -19,6 +19,8 @@ export function fakeClient(
     ...options,
     fetch: async (input, init) => {
       const request = new Request(input, init);
+      // As fetch does: an attempt whose signal is already aborted never starts.
+      request.signal.throwIfAborted();
       requests.push(request.clone());
       return handler(request);
     },
