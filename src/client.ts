@@ -61,9 +61,6 @@ function normalizeEndpoint(raw: string): string {
 
 type AgentToken = ReturnType<typeof agentToken>;
 
-/** Marks a request to be signed with the agent token; never sent. */
-const UNSIGNED = "Bearer agent";
-
 /**
  * A token exchanged for an agent secret, exchanged again when less than three
  * minutes of its lifetime are left or after the service refused it. The secret
@@ -151,15 +148,12 @@ function agentToken(
       : (pending ??= exchange().finally(() => (pending = undefined)));
   return {
     /**
-     * Take a request the client authenticated with the agent token, still
-     * carrying the placeholder its auth callback set, as one to sign; whether
-     * it did. The exchange itself, a login session and a caller's own
-     * `Authorization` are not taken.
+     * Take `request` as one to sign with the agent token, on every attempt.
+     * The client takes each request of an operation authenticated with a
+     * bearer token, unless a login session authenticates it instead.
      */
-    claim: (request: Request): boolean => {
-      if (request.headers.get("Authorization") !== UNSIGNED) return false;
+    claim: (request: Request): void => {
       signed.add(request);
-      return true;
     },
     /**
      * Whether this client took `request` to sign. Asked once per request as
@@ -193,6 +187,13 @@ function agentToken(
       return true;
     },
   };
+}
+
+/** Whether an operation's security accepts a bearer token. */
+function takesBearer(
+  security: readonly { type?: string; scheme?: string }[] | undefined,
+): boolean {
+  return !!security?.some((s) => s.type === "http" && s.scheme === "bearer");
 }
 
 /**
@@ -322,15 +323,12 @@ export class GrepvineClient extends GrepvineApi {
       fetch: send as typeof fetch,
       // In a browser without credentials, the browser keeps the session cookie.
       credentials: apiKey || agentSecret ? undefined : "include",
-      // With an agent secret, the value only marks the request as signed: the
-      // request interceptor signs it with the token, and the client's fetch
-      // signs each attempt again with the token current then.
+      // An agent token is set by the request interceptor instead, and by the
+      // client's fetch again for each attempt, with the token current then.
       auth: (auth) =>
-        auth.scheme !== "bearer" || session.cookies.length
+        auth.scheme !== "bearer" || session.cookies.length || agent
           ? undefined
-          : agent
-            ? "agent"
-            : apiKey,
+          : apiKey,
       // A string body (NDJSON) is sent as it is; anything else as JSON.
       bodySerializer: (body) =>
         typeof body === "string" ? body : JSON.stringify(body),
@@ -351,8 +349,13 @@ export class GrepvineClient extends GrepvineApi {
     }
 
     client.interceptors.request.use(async (request, opts) => {
-      // Signed before any fetch, a fetch given to one call included.
-      if (agent?.claim(request)) await agent.sign(request, request.signal);
+      // An operation that takes a bearer token gets the agent token, as it
+      // would the API key, replacing a header given to the call. Signed before
+      // any fetch, a fetch given to one call included.
+      if (agent && !session.cookies.length && takesBearer(opts.security)) {
+        agent.claim(request);
+        await agent.sign(request, request.signal);
+      }
       if (session.cookies.length) {
         request.headers.set("Cookie", session.cookies.join("; "));
       }

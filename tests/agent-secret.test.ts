@@ -605,6 +605,21 @@ it("does not wait for a refusal's body when a fetch kept an unread clone", async
   expect(kept).toHaveLength(2);
 });
 
+it("leaves Authorization alone on an operation without a bearer token", async () => {
+  // No header value marks a request as the agent's: one that matches no
+  // token is sent as given.
+  const { state, client, requests } = agent();
+  await client.account.login(
+    { identifier: "ada", password: "pw" },
+    { headers: { Authorization: "Bearer agent" } },
+  );
+  const login = requests.filter((r) => r.url.endsWith("/auth/login"));
+  expect(login.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Bearer agent",
+  ]);
+  expect(state.tokens).toBe(0);
+});
+
 it("leaves a caller's own Authorization alone whatever its value", async () => {
   // Even a token this client issued earlier, given by the caller, is theirs:
   // it is not replaced, and its refusal is not resent.
@@ -622,6 +637,31 @@ it("leaves a caller's own Authorization alone whatever its value", async () => {
     "Bearer gvt_1",
   ]);
   expect(state.tokens).toBe(1);
+});
+
+it("signs an operation that takes a bearer token over a header given to the call", async () => {
+  // As with an API key, the client's credentials apply to every operation that
+  // takes a bearer token; a header given to one call, whatever its value, is
+  // replaced, and a refusal is resent with a new token.
+  const { state, client, bearers } = agent();
+  for (const value of ["Bearer agent", "Bearer gvk_caller"]) {
+    await client.indexes.get(
+      { organization: "acme", index: "docs" },
+      { headers: { Authorization: value } },
+    );
+  }
+  state.refuse = "Bearer gvt_1";
+  await client.indexes.get(
+    { organization: "acme", index: "docs" },
+    { headers: { Authorization: "Bearer agent" } },
+  );
+  expect(await bearers()).toEqual([
+    "Bearer gvt_1",
+    "Bearer gvt_1",
+    "Bearer gvt_1",
+    "Bearer gvt_2",
+  ]);
+  expect(state.tokens).toBe(2);
 });
 
 it("takes the secret from the environment over a key in the file", () => {
