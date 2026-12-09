@@ -87,6 +87,11 @@ function agentToken(
   // advisory window; after that, or for a refused token, the failure is
   // thrown. The next request that finds the token due exchanges again.
   let keepUntil = 0;
+  // Renewals that failed in a row, since the last exchange that succeeded.
+  // After two, the current token is used without trying again until it can no
+  // longer be kept, so that an outage of the token endpoint does not make every
+  // request wait for an exchange that fails.
+  let failures = 0;
   let pending: Promise<string> | undefined;
   const exchange = async () => {
     const response = await send(
@@ -147,15 +152,17 @@ function agentToken(
     token = fresh;
     renewAt = now + Math.max(lifetime - 180, lifetime / 2) * 1000;
     keepUntil = now + (lifetime - 60) * 1000;
+    failures = 0;
     return token;
   };
   // Requests waiting for the same exchange share its outcome, the fallback
   // to the current token included.
   const get = (): Promise<string> =>
-    Date.now() < renewAt
+    Date.now() < renewAt || (failures >= 2 && Date.now() < keepUntil)
       ? Promise.resolve(token)
       : (pending ??= exchange()
           .catch((error: unknown) => {
+            failures += 1;
             if (Date.now() < keepUntil) return token;
             throw error;
           })

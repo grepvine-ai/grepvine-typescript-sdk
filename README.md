@@ -472,7 +472,9 @@ request refused for its token is sent once more with a new one. Concurrent
 requests wait for one exchange; a request that is cancelled stops waiting.
 When that exchange fails, they go on with the current token while more than a
 minute of its lifetime is left; otherwise, or for a token the service refused,
-they throw its error. The next request exchanges again. A
+they throw its error. The next request exchanges again; after two renewals in
+a row failed, requests use the current token without trying again until its
+last minute. A
 call given its own `fetch` is signed with the current token but goes through
 that fetch as it is, without the client's retries: a refusal there throws, and
 the next request gets a new token. A secret that is not valid, revoked or

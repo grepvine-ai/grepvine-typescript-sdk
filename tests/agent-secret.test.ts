@@ -118,18 +118,40 @@ const invalidClient = () =>
 it("keeps the current token when renewing it fails", async () => {
   // As botocore does in its advisory window: requests waiting for a renewal
   // that failed go on with the current token while more than a minute of its
-  // lifetime is left, and the next request exchanges again.
+  // lifetime is left, and the next attempt to sign exchanges again.
   vi.useFakeTimers({ toFake: ["Date"] });
   const { state, bearers, get } = agent();
   await get();
   vi.advanceTimersByTime(721_000);
-  // Signed when built and again as sent: each waits for a renewal that fails.
-  state.exchanges = [invalidClient(), invalidClient()];
+  // The renewal fails when the requests are built; signed again as they are
+  // sent, they renew.
+  state.exchanges = [invalidClient()];
   await Promise.all([get(), get(), get()]);
   await get();
   expect(state.tokens).toBe(2);
   expect(await bearers()).toEqual([
-    ...Array(4).fill("Bearer gvt_1"),
+    "Bearer gvt_1",
+    ...Array(4).fill("Bearer gvt_2"),
+  ]);
+});
+
+it("keeps the token without trying after two failed renewals", async () => {
+  // Two renewals in a row failed: the current token is sent without another
+  // exchange until its last minute, when one more is tried.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, requests, bearers, get } = agent();
+  const exchanges = () =>
+    requests.filter((r) => r.url.endsWith("/oauth/token")).length;
+  await get();
+  vi.advanceTimersByTime(721_000);
+  state.exchanges = [invalidClient(), invalidClient()];
+  for (let i = 0; i < 4; i++) await get();
+  expect(exchanges()).toBe(3);
+  vi.advanceTimersByTime(120_000); // 841 seconds: less than a minute left
+  await get();
+  expect(exchanges()).toBe(4);
+  expect(await bearers()).toEqual([
+    ...Array(5).fill("Bearer gvt_1"),
     "Bearer gvt_2",
   ]);
 });
