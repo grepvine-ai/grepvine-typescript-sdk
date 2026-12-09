@@ -126,9 +126,12 @@ export function retryingFetch(
     let resent = false;
     while (true) {
       await sleep(pausedUntil - Date.now(), signal);
-      signal.throwIfAborted();
       const sent = request.clone();
       await signer()?.sign(sent, signal);
+      // A 429 to another request may have paused the client while this one
+      // waited for its token.
+      await sleep(pausedUntil - Date.now(), signal);
+      signal.throwIfAborted();
       const limit = AbortSignal.timeout(timeout);
       let response: Response;
       try {

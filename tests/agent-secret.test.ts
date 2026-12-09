@@ -9,6 +9,7 @@ import {
   GrepvineClient,
   type GrepvineClientOptions,
   RetryPolicy,
+  TransportError,
 } from "../src/index.js";
 import { apiError, fakeClient, json } from "./fake.js";
 
@@ -32,6 +33,9 @@ function agent(options: GrepvineClientOptions = {}) {
     exchanges: [] as Response[],
     lifetime: 900,
     refusal: undefined as (() => Response) | undefined,
+    // answers: the next answers to data requests; sentAt: when each arrived.
+    answers: [] as Response[],
+    sentAt: [] as number[],
   };
   const { client, requests } = fakeClient(
     async (request) => {
@@ -54,6 +58,7 @@ function agent(options: GrepvineClientOptions = {}) {
           scope: "search read",
         });
       }
+      state.sentAt.push(Date.now());
       const delay = state.delays.shift() ?? 0;
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       if (
@@ -62,7 +67,7 @@ function agent(options: GrepvineClientOptions = {}) {
       ) {
         return state.refusal?.() ?? apiError(401, "unauthenticated");
       }
-      return json(organization);
+      return state.answers.shift() ?? json(organization);
     },
     { apiKey: undefined, agentSecret: SECRET, ...options },
   );
@@ -370,6 +375,67 @@ it("renews a short token at half its lifetime", async () => {
   vi.advanceTimersByTime(1_000);
   await get();
   expect(state.tokens).toBe(2);
+});
+
+it("signs a request sent with a fetch given to one call", async () => {
+  const { client } = agent();
+  const seen: (string | null)[] = [];
+  const own: typeof fetch = async (input, init) => {
+    seen.push(new Request(input, init).headers.get("Authorization"));
+    return json(organization);
+  };
+  await client.organizations.get({ organization: "acme" }, { fetch: own });
+  expect(seen).toEqual(["Bearer gvt_1"]);
+});
+
+it("does not count a resend after a refusal as an attempt", async () => {
+  // Refused, then a 503: two attempts still reach the answer.
+  const { state, get } = agent({ retry: new RetryPolicy({ maxAttempts: 2 }) });
+  await get();
+  state.refuse = "Bearer gvt_1";
+  state.answers = [apiError(503, "unavailable")];
+  await expect(get()).resolves.toEqual(organization);
+  expect(state.tokens).toBe(2);
+});
+
+it("waits out a pause that began while it waited for its token", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(0);
+  const { state, get } = agent({
+    retry: new RetryPolicy({ retryAfterJitter: 0 }),
+  });
+  const first = get();
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  // X is sent just before the token falls due and is answered 429 later;
+  // Y starts once it is due and waits 1 s for the new token meanwhile.
+  vi.setSystemTime(719_900);
+  state.delays = [500];
+  state.answers = [apiError(429, "rate_limited", { "Retry-After": "30" })];
+  const x = get();
+  await vi.advanceTimersByTimeAsync(200);
+  state.exchangeDelay = 1_000;
+  const y = get();
+  await vi.advanceTimersByTimeAsync(40_000);
+  await Promise.all([x, y]);
+  // first; X at 719.9 s; then X and Y only once the pause ends at 750.4 s.
+  expect(state.sentAt.slice(1)).toEqual([719_900, 750_400, 750_400]);
+});
+
+it("reports a token answer cut off as a transport error", async () => {
+  const { state, get } = agent();
+  state.exchanges = [
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"access_'));
+          controller.error(new Error("connection reset"));
+        },
+      }),
+      { status: 200 },
+    ),
+  ];
+  await expect(get()).rejects.toBeInstanceOf(TransportError);
 });
 
 it("takes the secret from the environment over a key in the file", () => {

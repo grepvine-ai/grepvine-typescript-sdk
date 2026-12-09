@@ -7,7 +7,12 @@ import {
   resolve,
   environment,
 } from "./config.js";
-import { APIError, ConfigurationError, mapError } from "./errors.js";
+import {
+  APIError,
+  ConfigurationError,
+  TransportError,
+  mapError,
+} from "./errors.js";
 import { DeviceLogin, Documents, Indexes } from "./resources.js";
 import { RetryPolicy, retryingFetch } from "./retry.js";
 
@@ -85,8 +90,22 @@ function agentToken(
         }),
       }),
     );
-    const body = await response.json().catch(() => undefined);
-    if (!response.ok) throw mapError(response.status, response.headers, body);
+    if (!response.ok) {
+      const body = await response.json().catch(() => undefined);
+      throw mapError(response.status, response.headers, body);
+    }
+    let body;
+    try {
+      body = await response.json();
+    } catch (error) {
+      // An answer that is not JSON is reported below; one cut off is not.
+      if (!(error instanceof SyntaxError)) {
+        throw new TransportError(
+          `the token answer could not be read: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+    }
     const fresh: unknown = body?.access_token;
     const lifetime =
       typeof body?.expires_in === "number" ? body.expires_in : Number.NaN;
@@ -266,7 +285,8 @@ export class GrepvineClient extends GrepvineApi {
       // In a browser without credentials, the browser keeps the session cookie.
       credentials: apiKey || agentSecret ? undefined : "include",
       // With an agent secret, the value only marks the request as signed: the
-      // agent token replaces it with the current token on every attempt.
+      // request interceptor signs it with the token, and the client's fetch
+      // signs each attempt again with the token current then.
       auth: (auth) =>
         auth.scheme !== "bearer" || session.cookies.length
           ? undefined
@@ -292,7 +312,9 @@ export class GrepvineClient extends GrepvineApi {
         )) as typeof call;
     }
 
-    client.interceptors.request.use((request, opts) => {
+    client.interceptors.request.use(async (request, opts) => {
+      // Signed before any fetch, a fetch given to one call included.
+      await agent?.sign(request, request.signal);
       if (session.cookies.length) {
         request.headers.set("Cookie", session.cookies.join("; "));
       }
