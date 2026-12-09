@@ -484,10 +484,75 @@ it("keeps a caller's own Authorization header", async () => {
   expect(state.tokens).toBe(0);
 });
 
-it("does not follow a redirect of the token endpoint", async () => {
+it("reports a redirect of the token endpoint without following it", async () => {
   const { state, get } = agent();
+  state.exchanges = [
+    new Response(null, {
+      status: 307,
+      headers: { Location: "http://elsewhere.test/oauth/token" },
+    }),
+  ];
+  await expect(get()).rejects.toThrow(/redirect/);
+  expect(state.exchangeRedirects).toEqual(["manual"]); // asked once, not followed
+});
+
+it("resends after a refusal of a replaced token, then of the current one", async () => {
+  // Refused for a token another request already replaced, then for the current
+  // one, which was revoked meanwhile: the request still gets a fresh token.
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  const { state, bearers, get } = agent();
   await get();
-  expect(state.exchangeRedirects).toEqual(["error"]);
+  state.answers = [
+    async () => {
+      vi.setSystemTime(Date.now() + 720_000);
+      await get(); // renews to gvt_2
+      state.refuse = "Bearer gvt_2";
+      return apiError(401, "unauthenticated");
+    },
+  ];
+  await expect(get()).resolves.toEqual(organization);
+  expect((await bearers()).slice(-3)).toEqual([
+    "Bearer gvt_2",
+    "Bearer gvt_2",
+    "Bearer gvt_3",
+  ]);
+});
+
+it("renews a token that fell due during a pause before sending", async () => {
+  // As the test above for a pause during a resend's exchange, with a token
+  // that falls due before the pause ends: the resend goes with a newer one.
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(0);
+  const { state, bearers, get } = agent({
+    retry: new RetryPolicy({ retryAfterJitter: 0 }),
+  });
+  const first = get();
+  await vi.advanceTimersByTimeAsync(0);
+  await first;
+  vi.setSystemTime(1_000);
+  state.delays = [300];
+  state.answers = [
+    apiError(401, "unauthenticated"),
+    apiError(429, "rate_limited", { "Retry-After": "30" }),
+  ];
+  const x = get();
+  await vi.advanceTimersByTimeAsync(100);
+  state.exchangeDelay = 1_000;
+  state.lifetime = 40; // the resend's token is due 20 s later, before 31.3 s
+  const y = get();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await Promise.all([x, y]);
+  expect((await bearers()).slice(-2)).toEqual(["Bearer gvt_3", "Bearer gvt_3"]);
+});
+
+it("sends a request refused with an API key once", async () => {
+  const { client, requests } = fakeClient(() =>
+    apiError(401, "unauthenticated"),
+  );
+  await expect(
+    client.indexes.get({ organization: "acme", index: "docs" }),
+  ).rejects.toBeInstanceOf(AuthenticationError);
+  expect(requests).toHaveLength(1);
 });
 
 it("reports a token answer cut off as a transport error", async () => {

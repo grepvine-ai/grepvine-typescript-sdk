@@ -95,20 +95,30 @@ function agentToken(
       new Request(url, {
         method: "POST",
         // The secret goes to the token endpoint only, never where it redirects.
-        redirect: "error",
+        redirect: "manual",
         body: new URLSearchParams({
           grant_type: "client_credentials",
           client_secret: secret,
         }),
       }),
     );
+    if (
+      response.type === "opaqueredirect" ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      await response.body?.cancel();
+      throw new TransportError(
+        "the token endpoint answered with a redirect, which is not followed so that the secret goes nowhere else; check the endpoint",
+      );
+    }
     if (!response.ok) {
       const body = await response.json().catch(() => undefined);
       throw mapError(response.status, response.headers, body);
     }
-    let body;
+    let body:
+      { access_token?: unknown; expires_in?: unknown } | null | undefined;
     try {
-      body = await response.json();
+      body = (await response.json()) as typeof body;
     } catch (error) {
       // An answer that is not JSON is reported below; one cut off is not.
       if (!(error instanceof SyntaxError)) {
@@ -169,12 +179,18 @@ function agentToken(
     /**
      * The service refused the token `request` carries: exchange again on the
      * next attempt, unless another request already replaced that token. A
-     * request with other credentials carries no token of ours.
+     * request with other credentials carries no token of ours. Returns whether
+     * the refused token was the current one.
      */
-    refused: (request: Request): void => {
-      if (token && request.headers.get("Authorization") === `Bearer ${token}`) {
-        renewAt = 0;
+    refused: (request: Request): boolean => {
+      if (
+        !token ||
+        request.headers.get("Authorization") !== `Bearer ${token}`
+      ) {
+        return false;
       }
+      renewAt = 0;
+      return true;
     },
   };
 }

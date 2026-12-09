@@ -98,8 +98,11 @@ export interface Signer {
   owns(request: Request): boolean;
   /** Sign an attempt with the current token, renewing it first if it is due. */
   sign(request: Request, signal: AbortSignal): Promise<void>;
-  /** Drop the refused token, unless it was already replaced. */
-  refused(request: Request): void;
+  /**
+   * Drop the refused token, unless it was already replaced; whether it was the
+   * current one.
+   */
+  refused(request: Request): boolean;
 }
 
 /**
@@ -111,8 +114,8 @@ export interface Signer {
  * sent through the same `fetch`.
  *
  * With a signer, each attempt is signed before its time limit starts, and a
- * request refused with `401` for its token is sent once more, not counted as
- * an attempt.
+ * request refused with `401` for its token is sent once more with a new one,
+ * not counted as an attempt.
  */
 export function retryingFetch(
   fetchImpl: typeof fetch,
@@ -126,6 +129,7 @@ export function retryingFetch(
     let attempt = 1;
     let throttled = 0;
     let resent = false;
+    let resentStale = false;
     // Decided once: every attempt of a request the signer owns is signed.
     const owner = signer();
     const sign = owner?.owns(request) ? owner : undefined;
@@ -162,10 +166,14 @@ export function retryingFetch(
         await sleep(policy.backoffFor(attempt++), signal);
         continue;
       }
+      // A refused token that is still the current one is replaced once; one
+      // that another request already replaced costs no exchange, and is
+      // retried once more on top.
       if (response.status === 401 && sign) {
-        sign.refused(sent);
-        if (!resent) {
-          resent = true;
+        const current = sign.refused(sent);
+        if (current ? !resent : !resentStale) {
+          if (current) resent = true;
+          else resentStale = true;
           await response.body?.cancel();
           continue;
         }
