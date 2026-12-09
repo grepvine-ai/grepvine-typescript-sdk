@@ -101,7 +101,7 @@ function agentToken(
   // wait after a 429, limited to the time left before it can no longer be
   // kept: a failure then leaves it in use. Otherwise the exchange is retried
   // like any other request.
-  const exchange = async () => {
+  const exchange = async (once: boolean) => {
     const sentAt = Date.now();
     const left = keepUntil - sentAt;
     const response = await send(
@@ -114,7 +114,7 @@ function agentToken(
           client_secret: secret,
         }),
       }),
-      left > 0 ? { timeout: left } : undefined,
+      once && left > 0 ? { timeout: left } : undefined,
     );
     if (
       response.type === "opaqueredirect" ||
@@ -167,18 +167,27 @@ function agentToken(
     failures = 0;
     return token;
   };
+  // A failed exchange leaves the current token in use while it can be kept.
+  // An early renewal whose failure comes once the token can no longer be kept
+  // (its time limit ends there, or a refusal dropped the token meanwhile) is
+  // followed at once by an exchange with retries.
+  const renew = async (): Promise<string> => {
+    const once = Date.now() < keepUntil;
+    try {
+      return await exchange(once);
+    } catch (error) {
+      failures += 1;
+      if (Date.now() < keepUntil) return token;
+      if (!once) throw error;
+    }
+    return exchange(false);
+  };
   // Requests waiting for the same exchange share its outcome, the fallback
   // to the current token included.
   const get = (): Promise<string> =>
     Date.now() < renewAt || (failures >= 2 && Date.now() < keepUntil)
       ? Promise.resolve(token)
-      : (pending ??= exchange()
-          .catch((error: unknown) => {
-            failures += 1;
-            if (Date.now() < keepUntil) return token;
-            throw error;
-          })
-          .finally(() => (pending = undefined)));
+      : (pending ??= renew().finally(() => (pending = undefined)));
   return {
     /**
      * Take `request` as one to sign with the agent token, on every attempt.

@@ -213,6 +213,80 @@ it("limits an early renewal to the time the token can be kept", async () => {
   ]);
 });
 
+it("exchanges in full when an early renewal times out at the last minute", async () => {
+  // The early renewal's time limit ends where the token can no longer be
+  // kept: the request then exchanges with retries instead of throwing.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let exchanges = 0;
+  const { client, requests } = fakeClient(
+    (request) => {
+      if (new URL(request.url).pathname !== "/oauth/token") {
+        return json(organization);
+      }
+      exchanges += 1;
+      if (exchanges === 2) {
+        return new Promise<Response>((_, reject) =>
+          request.signal.addEventListener("abort", () => {
+            vi.advanceTimersByTime(150);
+            reject(request.signal.reason);
+          }),
+        );
+      }
+      return json({ access_token: `gvt_${exchanges}`, expires_in: 900 });
+    },
+    { apiKey: undefined, agentSecret: SECRET },
+  );
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.advanceTimersByTime(840_000 - 150);
+  await within(2_000, get());
+  const data = requests.filter((r) => !r.url.endsWith("/oauth/token"));
+  expect(data.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Bearer gvt_1",
+    "Bearer gvt_3",
+  ]);
+});
+
+it("exchanges in full when a refusal drops the token during an early renewal", async () => {
+  // A request in flight with the token is refused while another request's
+  // early renewal runs; that renewal's 429 then leads to an exchange with
+  // retries, which both requests share.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let exchanges = 0;
+  let refuseNext = false;
+  const { client } = fakeClient(
+    async (request) => {
+      if (new URL(request.url).pathname === "/oauth/token") {
+        exchanges += 1;
+        if (exchanges === 2) {
+          await pause(60);
+          return apiError(429, "rate_limited");
+        }
+        return json({ access_token: `gvt_${exchanges}`, expires_in: 900 });
+      }
+      if (
+        refuseNext &&
+        request.headers.get("Authorization") === "Bearer gvt_1"
+      ) {
+        refuseNext = false;
+        await pause(20);
+        return apiError(401, "unauthenticated");
+      }
+      return json(organization);
+    },
+    { apiKey: undefined, agentSecret: SECRET },
+  );
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  refuseNext = true;
+  const refused = get();
+  await pause(5);
+  vi.advanceTimersByTime(721_000);
+  await within(2_000, Promise.all([refused, get()]));
+  expect(exchanges).toBe(3);
+});
+
 it("counts a token's lifetime from when its exchange was sent", async () => {
   // The answer takes 20 seconds: the token is renewed 720 seconds after the
   // exchange was sent, not after its answer arrived.
