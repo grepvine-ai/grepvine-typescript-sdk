@@ -126,14 +126,23 @@ export interface Signer {
  * request refused with `401` for its token is sent once more with a new one,
  * not counted as an attempt.
  */
+/**
+ * Send a request once: no retry, no pause after a `429` and no wait for a
+ * pause, within `timeout` milliseconds or the client's own limit if shorter.
+ */
+export interface Once {
+  timeout: number;
+}
+
 export function retryingFetch(
   fetchImpl: typeof fetch,
   policy: RetryPolicy,
   timeout: number,
   signer: () => Signer | undefined = () => undefined,
-): (request: Request) => Promise<Response> {
+): (request: Request, once?: Once) => Promise<Response> {
   let pausedUntil = 0;
-  return async (request) => {
+  return async (request, once) => {
+    const limitMs = once ? Math.min(once.timeout, timeout) : timeout;
     const { signal } = request;
     let attempt = 1;
     let throttled = 0;
@@ -143,17 +152,17 @@ export function retryingFetch(
     const owner = signer();
     const sign = owner?.owns(request) ? owner : undefined;
     while (true) {
-      await sleep(pausedUntil - Date.now(), signal);
+      if (!once) await sleep(pausedUntil - Date.now(), signal);
       const sent = request.clone();
       await sign?.sign(sent, signal);
       // A 429 to another request may have paused the client while this one
       // waited for its token; after the pause, the token may be due.
-      while (pausedUntil > Date.now()) {
+      while (!once && pausedUntil > Date.now()) {
         await sleep(pausedUntil - Date.now(), signal);
         await sign?.sign(sent, signal);
       }
       signal.throwIfAborted();
-      const limit = AbortSignal.timeout(timeout);
+      const limit = AbortSignal.timeout(limitMs);
       let response: Response;
       try {
         response = await fetchImpl(sent, {
@@ -162,10 +171,10 @@ export function retryingFetch(
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         if (error instanceof GrepvineError) throw error;
-        if (attempt >= policy.maxAttempts) {
+        if (once || attempt >= policy.maxAttempts) {
           throw new TransportError(
             limit.aborted
-              ? `the request timed out after ${timeout} ms`
+              ? `the request timed out after ${limitMs} ms`
               : error instanceof Error
                 ? error.message
                 : String(error),
@@ -175,6 +184,7 @@ export function retryingFetch(
         await sleep(policy.backoffFor(attempt++), signal);
         continue;
       }
+      if (once) return response;
       // A refused token that is still the current one is replaced once; one
       // that another request already replaced costs no exchange, and is
       // retried once more on top.

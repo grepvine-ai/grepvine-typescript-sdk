@@ -156,6 +156,86 @@ it("keeps the token without trying after two failed renewals", async () => {
   ]);
 });
 
+it("renews early in one attempt, without waiting after a 429", async () => {
+  // While the token can be kept, renewing it is one attempt with no wait
+  // after a 429; signed when built and as sent, the first request makes two.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, requests, bearers, get } = agent();
+  const exchanges = () =>
+    requests.filter((r) => r.url.endsWith("/oauth/token")).length;
+  await get();
+  vi.advanceTimersByTime(721_000);
+  state.exchanges = [
+    apiError(503, "unavailable"),
+    apiError(429, "rate_limited", { "Retry-After": "30" }),
+  ];
+  await within(1_000, get());
+  expect(exchanges()).toBe(3);
+  expect(await bearers()).toEqual(["Bearer gvt_1", "Bearer gvt_1"]);
+});
+
+/** A service whose token endpoint answers only when the request is aborted. */
+function hangingExchange() {
+  return fakeClient(
+    (request) => {
+      if (new URL(request.url).pathname === "/oauth/token" && hung.on) {
+        return new Promise<Response>((_, reject) =>
+          request.signal.addEventListener("abort", () =>
+            reject(request.signal.reason),
+          ),
+        );
+      }
+      if (new URL(request.url).pathname === "/oauth/token") {
+        return json({ access_token: "gvt_1", expires_in: 900 });
+      }
+      return json(organization);
+    },
+    { apiKey: undefined, agentSecret: SECRET },
+  );
+}
+const hung = { on: false };
+
+it("limits an early renewal to the time the token can be kept", async () => {
+  // 150 ms before the token's last minute, a token endpoint that never
+  // answers is given up after 150 ms, and the request goes with the token.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  hung.on = false;
+  const { client, requests } = hangingExchange();
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.advanceTimersByTime(840_000 - 150);
+  hung.on = true;
+  await within(2_000, get());
+  const data = requests.filter((r) => !r.url.endsWith("/oauth/token"));
+  expect(data.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Bearer gvt_1",
+    "Bearer gvt_1",
+  ]);
+});
+
+it("counts a token's lifetime from when its exchange was sent", async () => {
+  // The answer takes 20 seconds: the token is renewed 720 seconds after the
+  // exchange was sent, not after its answer arrived.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let tokens = 0;
+  const { client } = fakeClient(
+    (request) => {
+      if (new URL(request.url).pathname === "/oauth/token") {
+        vi.advanceTimersByTime(20_000);
+        tokens += 1;
+        return json({ access_token: `gvt_${tokens}`, expires_in: 900 });
+      }
+      return json(organization);
+    },
+    { apiKey: undefined, agentSecret: SECRET },
+  );
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.advanceTimersByTime(700_000);
+  await get();
+  expect(tokens).toBe(2);
+});
+
 it("throws a failed renewal in the token's last minute", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const { state, bearers, get } = agent();
@@ -425,8 +505,8 @@ it("starts no exchange for a request cancelled after a refusal", async () => {
 });
 
 it("does not count waiting for a throttled exchange against the attempt", async () => {
-  // The token falls due while a request waits to retry, and the exchange for
-  // its retry is told to wait 400 ms; each attempt has 200 ms.
+  // The token reaches its last minute while a request waits to retry, and the
+  // exchange for its retry is told to wait 400 ms; each attempt has 200 ms.
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
   const { state, get } = agent({
     timeout: 200,
@@ -440,7 +520,7 @@ it("does not count waiting for a throttled exchange against the attempt", async 
   await get();
   state.answers = [
     () => {
-      vi.setSystemTime(Date.now() + 720_000);
+      vi.setSystemTime(Date.now() + 841_000);
       state.exchanges = [apiError(429, "rate_limited")];
       return apiError(503, "unavailable");
     },

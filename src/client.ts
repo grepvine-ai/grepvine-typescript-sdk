@@ -14,7 +14,7 @@ import {
   mapError,
 } from "./errors.js";
 import { DeviceLogin, Documents, Indexes } from "./resources.js";
-import { RetryPolicy, discard, retryingFetch } from "./retry.js";
+import { type Once, RetryPolicy, discard, retryingFetch } from "./retry.js";
 
 /**
  * Options of {@link GrepvineClient}. Every one is optional.
@@ -37,7 +37,11 @@ export interface GrepvineClientOptions {
    * configuration file for the settings the options leave out. Default `true`.
    */
   trustEnv?: boolean;
-  /** The time limit of each attempt of a request, in milliseconds. Default 60,000. */
+  /**
+   * The time limit of each attempt of a request, in milliseconds. Default
+   * 60,000. With an agent secret, an attempt may first wait for its token to
+   * be exchanged, which has the same limit per attempt.
+   */
   timeout?: number;
   /** How failed requests are retried. */
   retry?: RetryPolicy;
@@ -70,7 +74,7 @@ type AgentToken = ReturnType<typeof agentToken>;
 function agentToken(
   secret: string,
   endpoint: string,
-  send: (request: Request) => Promise<Response>,
+  send: (request: Request, once?: Once) => Promise<Response>,
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
@@ -93,7 +97,13 @@ function agentToken(
   // request wait for an exchange that fails.
   let failures = 0;
   let pending: Promise<string> | undefined;
+  // While the current token can be kept, renewing it is one attempt, with no
+  // wait after a 429, limited to the time left before it can no longer be
+  // kept: a failure then leaves it in use. Otherwise the exchange is retried
+  // like any other request.
   const exchange = async () => {
+    const sentAt = Date.now();
+    const left = keepUntil - sentAt;
     const response = await send(
       new Request(url, {
         method: "POST",
@@ -104,6 +114,7 @@ function agentToken(
           client_secret: secret,
         }),
       }),
+      left > 0 ? { timeout: left } : undefined,
     );
     if (
       response.type === "opaqueredirect" ||
@@ -148,10 +159,11 @@ function agentToken(
         requestId: response.headers.get("x-request-id") ?? undefined,
       });
     }
-    const now = Date.now();
+    // Counted from the send, so that a slow answer does not shift the token's
+    // times past the service's.
     token = fresh;
-    renewAt = now + Math.max(lifetime - 180, lifetime / 2) * 1000;
-    keepUntil = now + (lifetime - 60) * 1000;
+    renewAt = sentAt + Math.max(lifetime - 180, lifetime / 2) * 1000;
+    keepUntil = sentAt + (lifetime - 60) * 1000;
     failures = 0;
     return token;
   };
