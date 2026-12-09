@@ -174,6 +174,17 @@ it("renews early in one attempt, without waiting after a 429", async () => {
   expect(await bearers()).toEqual(Array(3).fill("Bearer gvt_1"));
 });
 
+/**
+ * `request`, kept reachable until the test ends: fetch keeps the request it
+ * sends, but a fake's request that only waits for its abort is otherwise held
+ * by nothing, and its signal could be collected before the abort reaches it.
+ */
+const pending: Request[] = [];
+function held(request: Request): Request {
+  pending.push(request);
+  return request;
+}
+
 /** A service whose token endpoint answers only when the request is aborted. */
 function hangingExchange() {
   return fakeClient(
@@ -183,7 +194,7 @@ function hangingExchange() {
         const start = Date.now();
         const began = performance.now();
         return new Promise<Response>((_, reject) =>
-          request.signal.addEventListener("abort", () => {
+          held(request).signal.addEventListener("abort", () => {
             vi.setSystemTime(start + (performance.now() - began));
             reject(request.signal.reason);
           }),
@@ -234,7 +245,7 @@ it("exchanges in full when an early renewal fails well past its limit", async ()
       exchanges += 1;
       if (exchanges === 2) {
         return new Promise<Response>((_, reject) =>
-          request.signal.addEventListener("abort", () => {
+          held(request).signal.addEventListener("abort", () => {
             vi.advanceTimersByTime(30_150);
             reject(request.signal.reason);
           }),
