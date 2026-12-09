@@ -34,7 +34,7 @@ function agent(options: GrepvineClientOptions = {}) {
     lifetime: 900,
     refusal: undefined as (() => Response) | undefined,
     // answers: the next answers to data requests; sentAt: when each arrived.
-    answers: [] as Response[],
+    answers: [] as (Response | (() => Response | Promise<Response>))[],
     sentAt: [] as number[],
     exchangeRedirects: [] as RequestRedirect[],
   };
@@ -69,7 +69,9 @@ function agent(options: GrepvineClientOptions = {}) {
       ) {
         return state.refusal?.() ?? apiError(401, "unauthenticated");
       }
-      return state.answers.shift() ?? json(organization);
+      const answer = state.answers.shift();
+      if (typeof answer === "function") return answer();
+      return answer ?? json(organization);
     },
     { apiKey: undefined, agentSecret: SECRET, ...options },
   );
@@ -352,18 +354,48 @@ it("starts no exchange for a request cancelled after a refusal", async () => {
 });
 
 it("does not count waiting for a throttled exchange against the attempt", async () => {
-  // The exchange is told to wait 400 ms; the request's single attempt has 200.
+  // The token falls due while a request waits to retry, and the exchange for
+  // its retry is told to wait 400 ms; each attempt has 200 ms.
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
   const { state, get } = agent({
     timeout: 200,
     retry: new RetryPolicy({
-      maxAttempts: 1,
+      maxAttempts: 2,
+      backoff: [0],
       defaultRetryAfter: 400,
       retryAfterJitter: 0,
     }),
   });
-  state.exchanges = [apiError(429, "rate_limited")];
+  await get();
+  state.answers = [
+    () => {
+      vi.setSystemTime(Date.now() + 720_000);
+      state.exchanges = [apiError(429, "rate_limited")];
+      return apiError(503, "unavailable");
+    },
+  ];
   await expect(get()).resolves.toEqual(organization);
-  expect(state.tokens).toBe(1);
+  expect(state.tokens).toBe(2);
+});
+
+it("signs a request with the current token however many tokens later", async () => {
+  // While a request waits to retry, the client moves on through nine tokens
+  // and the service stops taking the first: the retry goes out with the latest.
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  const { state, bearers, get } = agent();
+  await get();
+  state.answers = [
+    async () => {
+      for (let n = 0; n < 9; n++) {
+        vi.setSystemTime(Date.now() + 720_000);
+        await get();
+      }
+      state.refuse = "Bearer gvt_1";
+      return apiError(503, "unavailable");
+    },
+  ];
+  await expect(get()).resolves.toEqual(organization);
+  expect((await bearers()).at(-1)).toBe("Bearer gvt_10");
 });
 
 it("renews a short token at half its lifetime", async () => {

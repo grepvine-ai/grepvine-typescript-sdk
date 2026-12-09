@@ -150,28 +150,31 @@ function agentToken(
       : (pending ??= exchange().finally(() => (pending = undefined)));
   return {
     /**
-     * Sign an attempt with the current token, renewing it first when it is
-     * due. A request this client did not sign with the agent token (the
-     * exchange itself, a login session, a caller's own `Authorization`) is
-     * left as it is. A cancelled request stops waiting for an exchange in
-     * progress, which goes on for the requests still waiting.
+     * Whether `request`, as it is about to be sent, is one this client signs
+     * with the agent token: marked for it, or carrying one of its latest
+     * tokens. The exchange itself, a login session and a caller's own
+     * `Authorization` are not. Asked once per request; every attempt of a
+     * request that is ours is then signed, however many tokens later.
+     */
+    owns: ours,
+    /**
+     * Sign a request this client owns with the current token, renewing it
+     * first when it is due. A cancelled request stops waiting for an exchange
+     * in progress, which goes on for the requests still waiting.
      */
     sign: async (request: Request, signal: AbortSignal): Promise<void> => {
-      if (!ours(request)) return;
       const bearer = await untilAborted(get, signal);
       request.headers.set("Authorization", `Bearer ${bearer}`);
     },
     /**
      * The service refused the token `request` carries: exchange again on the
-     * next attempt, unless another request already replaced that token.
-     * Returns whether the request was signed with a token.
+     * next attempt, unless another request already replaced that token. A
+     * request with other credentials carries no token of ours.
      */
-    refused: (request: Request): boolean => {
-      if (!ours(request)) return false;
-      if (request.headers.get("Authorization") === `Bearer ${token}`) {
+    refused: (request: Request): void => {
+      if (token && request.headers.get("Authorization") === `Bearer ${token}`) {
         renewAt = 0;
       }
-      return true;
     },
   };
 }
@@ -333,7 +336,7 @@ export class GrepvineClient extends GrepvineApi {
 
     client.interceptors.request.use(async (request, opts) => {
       // Signed before any fetch, a fetch given to one call included.
-      await agent?.sign(request, request.signal);
+      if (agent?.owns(request)) await agent.sign(request, request.signal);
       if (session.cookies.length) {
         request.headers.set("Cookie", session.cookies.join("; "));
       }

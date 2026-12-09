@@ -94,10 +94,12 @@ export function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
 
 /** Signs requests with a short-lived token; see {@link retryingFetch}. */
 export interface Signer {
+  /** Whether the request, as it enters the retries, is one to sign. */
+  owns(request: Request): boolean;
   /** Sign an attempt with the current token, renewing it first if it is due. */
   sign(request: Request, signal: AbortSignal): Promise<void>;
-  /** Drop the refused token; whether the request was signed with a token. */
-  refused(request: Request): boolean;
+  /** Drop the refused token, unless it was already replaced. */
+  refused(request: Request): void;
 }
 
 /**
@@ -124,13 +126,19 @@ export function retryingFetch(
     let attempt = 1;
     let throttled = 0;
     let resent = false;
+    // Decided once: every attempt of a request the signer owns is signed.
+    const owner = signer();
+    const sign = owner?.owns(request) ? owner : undefined;
     while (true) {
       await sleep(pausedUntil - Date.now(), signal);
       const sent = request.clone();
-      await signer()?.sign(sent, signal);
+      await sign?.sign(sent, signal);
       // A 429 to another request may have paused the client while this one
-      // waited for its token.
-      await sleep(pausedUntil - Date.now(), signal);
+      // waited for its token; after the pause, the token may be due.
+      while (pausedUntil > Date.now()) {
+        await sleep(pausedUntil - Date.now(), signal);
+        await sign?.sign(sent, signal);
+      }
       signal.throwIfAborted();
       const limit = AbortSignal.timeout(timeout);
       let response: Response;
@@ -154,10 +162,13 @@ export function retryingFetch(
         await sleep(policy.backoffFor(attempt++), signal);
         continue;
       }
-      if (response.status === 401 && signer()?.refused(sent) && !resent) {
-        resent = true;
-        await response.body?.cancel();
-        continue;
+      if (response.status === 401 && sign) {
+        sign.refused(sent);
+        if (!resent) {
+          resent = true;
+          await response.body?.cancel();
+          continue;
+        }
       }
       if (response.status === 429) {
         const delay = policy.retryAfterDelay(response.headers);
