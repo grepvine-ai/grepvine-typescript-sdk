@@ -36,6 +36,7 @@ function agent(options: GrepvineClientOptions = {}) {
     // answers: the next answers to data requests; sentAt: when each arrived.
     answers: [] as Response[],
     sentAt: [] as number[],
+    exchangeRedirects: [] as RequestRedirect[],
   };
   const { client, requests } = fakeClient(
     async (request) => {
@@ -43,6 +44,7 @@ function agent(options: GrepvineClientOptions = {}) {
         expect(
           Object.fromEntries(new URLSearchParams(await request.text())),
         ).toEqual({ grant_type: "client_credentials", client_secret: SECRET });
+        state.exchangeRedirects.push(request.redirect);
         const next = state.exchanges.shift();
         if (next) return next;
         if (state.exchangeDelay) {
@@ -398,7 +400,7 @@ it("does not count a resend after a refusal as an attempt", async () => {
   expect(state.tokens).toBe(2);
 });
 
-it("waits out a pause that began while it waited for its token", async () => {
+it("waits out a pause that began while a resend waited for its token", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(0);
   const { state, get } = agent({
@@ -407,19 +409,53 @@ it("waits out a pause that began while it waited for its token", async () => {
   const first = get();
   await vi.advanceTimersByTimeAsync(0);
   await first;
-  // X is sent just before the token falls due and is answered 429 later;
-  // Y starts once it is due and waits 1 s for the new token meanwhile.
-  vi.setSystemTime(719_900);
-  state.delays = [500];
-  state.answers = [apiError(429, "rate_limited", { "Retry-After": "30" })];
+  // At 1 s, X is sent and answered 429 at 1.3 s. At 1.1 s, Y is refused and
+  // waits 1 s for a new token for its resend; the pause began meanwhile.
+  vi.setSystemTime(1_000);
+  state.delays = [300];
+  state.answers = [
+    apiError(401, "unauthenticated"),
+    apiError(429, "rate_limited", { "Retry-After": "30" }),
+  ];
   const x = get();
-  await vi.advanceTimersByTimeAsync(200);
+  await vi.advanceTimersByTimeAsync(100);
   state.exchangeDelay = 1_000;
   const y = get();
   await vi.advanceTimersByTimeAsync(40_000);
   await Promise.all([x, y]);
-  // first; X at 719.9 s; then X and Y only once the pause ends at 750.4 s.
-  expect(state.sentAt.slice(1)).toEqual([719_900, 750_400, 750_400]);
+  // first; X at 1 s; Y at 1.1 s; then both only once the pause ends at 31.3 s.
+  expect(state.sentAt.slice(1)).toEqual([1_000, 1_100, 31_300, 31_300]);
+});
+
+it("drops a token refused on a call with its own fetch", async () => {
+  const { state, client, bearers, get } = agent();
+  await get();
+  const refusing: typeof fetch = async () => apiError(401, "unauthenticated");
+  await expect(
+    client.organizations.get({ organization: "acme" }, { fetch: refusing }),
+  ).rejects.toBeInstanceOf(AuthenticationError);
+  await get();
+  expect(state.tokens).toBe(2);
+  expect(await bearers()).toEqual(["Bearer gvt_1", "Bearer gvt_2"]);
+});
+
+it("keeps a caller's own Authorization header", async () => {
+  const { state, client, requests } = agent();
+  await client.account.login(
+    { identifier: "ada", password: "pw" },
+    { headers: { Authorization: "Basic YWRhOnB3" } },
+  );
+  const login = requests.filter((r) => r.url.endsWith("/auth/login"));
+  expect(login.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Basic YWRhOnB3",
+  ]);
+  expect(state.tokens).toBe(0);
+});
+
+it("does not follow a redirect of the token endpoint", async () => {
+  const { state, get } = agent();
+  await get();
+  expect(state.exchangeRedirects).toEqual(["error"]);
 });
 
 it("reports a token answer cut off as a transport error", async () => {

@@ -61,6 +61,9 @@ function normalizeEndpoint(raw: string): string {
 
 type AgentToken = ReturnType<typeof agentToken>;
 
+/** Marks a request to be signed with the agent token; never sent. */
+const UNSIGNED = "Bearer agent";
+
 /**
  * A token exchanged for an agent secret, exchanged again when less than three
  * minutes of its lifetime are left or after the service refused it. The secret
@@ -74,6 +77,13 @@ function agentToken(
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
+  // The headers of the latest tokens, to tell a request this client signed
+  // from one that carries a caller's own credentials.
+  const issued = new Set<string>();
+  const ours = (request: Request): boolean => {
+    const bearer = request.headers.get("Authorization");
+    return bearer === UNSIGNED || (bearer !== null && issued.has(bearer));
+  };
   // A token is renewed once less than three minutes (or, for a token of under
   // six minutes, half its lifetime) are left. Every attempt of a request, retries
   // included, asks again, so no attempt goes out with a token that ran out
@@ -84,6 +94,8 @@ function agentToken(
     const response = await send(
       new Request(url, {
         method: "POST",
+        // The secret goes to the token endpoint only, never where it redirects.
+        redirect: "error",
         body: new URLSearchParams({
           grant_type: "client_credentials",
           client_secret: secret,
@@ -124,6 +136,11 @@ function agentToken(
       });
     }
     token = fresh;
+    issued.add(`Bearer ${token}`);
+    for (const old of issued) {
+      if (issued.size <= 8) break;
+      issued.delete(old);
+    }
     renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
     return token;
   };
@@ -134,12 +151,13 @@ function agentToken(
   return {
     /**
      * Sign an attempt with the current token, renewing it first when it is
-     * due. A request without an `Authorization` header (the exchange itself, a
-     * login session) is left as it is. A cancelled request stops waiting for
-     * an exchange in progress, which goes on for the requests still waiting.
+     * due. A request this client did not sign with the agent token (the
+     * exchange itself, a login session, a caller's own `Authorization`) is
+     * left as it is. A cancelled request stops waiting for an exchange in
+     * progress, which goes on for the requests still waiting.
      */
     sign: async (request: Request, signal: AbortSignal): Promise<void> => {
-      if (!request.headers.has("Authorization")) return;
+      if (!ours(request)) return;
       const bearer = await untilAborted(get, signal);
       request.headers.set("Authorization", `Bearer ${bearer}`);
     },
@@ -149,9 +167,10 @@ function agentToken(
      * Returns whether the request was signed with a token.
      */
     refused: (request: Request): boolean => {
-      const bearer = request.headers.get("Authorization");
-      if (!bearer) return false;
-      if (bearer === `Bearer ${token}`) renewAt = 0;
+      if (!ours(request)) return false;
+      if (request.headers.get("Authorization") === `Bearer ${token}`) {
+        renewAt = 0;
+      }
       return true;
     },
   };
@@ -336,7 +355,10 @@ export class GrepvineClient extends GrepvineApi {
       return request;
     });
 
-    client.interceptors.response.use((response, _request, opts) => {
+    client.interceptors.response.use((response, request, opts) => {
+      // A refusal through the client's fetch was handled there; one through a
+      // fetch given to one call drops the token here, for the next request.
+      if (response.status === 401) agent?.refused(request);
       if (response.ok && opts.url === "/auth/login") {
         session.csrfToken = response.headers.get("x-csrf-token") ?? "";
         session.cookies = response.headers
