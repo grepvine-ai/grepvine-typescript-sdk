@@ -463,11 +463,11 @@ for await (const hit of agent.search.query({
 ```
 
 The client exchanges the secret for a short-lived token, exchanges it again
-when less than three minutes of its lifetime are left or after the service refuses it, and sends
-only the token with requests. Every attempt of a request, retries included,
-carries a token that is still good when it is sent, and a request refused for
-its token is sent once more with a new one. Concurrent requests wait for one
-exchange. A
+when less than three minutes of its lifetime are left or after the service
+refuses it, and sends only the token with requests. Every attempt of a request,
+retries included, carries a token that is still good when it is sent, and a
+request refused for its token is sent once more with a new one. Concurrent
+requests wait for one exchange; a request that is cancelled stops waiting. A
 secret that is not valid, revoked or expired, or that belongs to a disabled
 agent, throws `AuthenticationError` with code `"invalid_client"`.
 

@@ -7,7 +7,7 @@ import {
   resolve,
   environment,
 } from "./config.js";
-import { ConfigurationError, mapError } from "./errors.js";
+import { APIError, ConfigurationError, mapError } from "./errors.js";
 import { DeviceLogin, Documents, Indexes } from "./resources.js";
 import { RetryPolicy, retryingFetch } from "./retry.js";
 
@@ -57,9 +57,10 @@ function normalizeEndpoint(raw: string): string {
 type AgentToken = ReturnType<typeof agentToken>;
 
 /**
- * A token exchanged for an agent secret, exchanged again shortly before it
- * expires or after the service refused it. The secret goes only to the token
- * endpoint, and concurrent requests wait for one exchange.
+ * A token exchanged for an agent secret, exchanged again when less than three
+ * minutes of its lifetime are left or after the service refused it. The secret
+ * goes only to the token endpoint, and concurrent requests wait for one
+ * exchange.
  */
 function agentToken(
   secret: string,
@@ -86,8 +87,24 @@ function agentToken(
     );
     const body = await response.json().catch(() => undefined);
     if (!response.ok) throw mapError(response.status, response.headers, body);
-    const lifetime = Number(body.expires_in);
-    token = body.access_token;
+    const fresh: unknown = body?.access_token;
+    const lifetime =
+      typeof body?.expires_in === "number" ? body.expires_in : Number.NaN;
+    if (
+      typeof fresh !== "string" ||
+      !fresh ||
+      !(lifetime > 0 && lifetime < Infinity)
+    ) {
+      throw new APIError({
+        statusCode: response.status,
+        code: "invalid_token_response",
+        reason: "http",
+        message:
+          "the token answer has no access_token or a valid expires_in; retry",
+        requestId: response.headers.get("x-request-id") ?? undefined,
+      });
+    }
+    token = fresh;
     renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
     return token;
   };
@@ -121,7 +138,7 @@ function signingFetch(
       return fetchImpl(request);
     }
     const signed = async (attempt: Request) => {
-      const bearer = await token.get();
+      const bearer = await untilAborted(token.get(), attempt.signal);
       attempt.headers.set("Authorization", `Bearer ${bearer}`);
       return { bearer, response: await fetchImpl(attempt) };
     };
@@ -134,6 +151,22 @@ function signingFetch(
     if (second.response.status === 401) token.forget(second.bearer);
     return second.response;
   };
+}
+
+/**
+ * `promise`, or the abort of `signal` if that comes first. A cancelled request
+ * stops waiting for an exchange in progress, which goes on for the requests
+ * that still wait for it.
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 /**
@@ -241,11 +274,13 @@ export class GrepvineClient extends GrepvineApi {
       fetch: send as typeof fetch,
       // In a browser without credentials, the browser keeps the session cookie.
       credentials: apiKey || agentSecret ? undefined : "include",
+      // With an agent secret, the value only marks the request as signed:
+      // signingFetch replaces it with the current token on every attempt.
       auth: (auth) =>
         auth.scheme !== "bearer" || session.cookies.length
           ? undefined
           : agent
-            ? agent.get()
+            ? "agent"
             : apiKey,
       // A string body (NDJSON) is sent as it is; anything else as JSON.
       bodySerializer: (body) =>

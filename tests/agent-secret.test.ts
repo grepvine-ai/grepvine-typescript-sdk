@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  APIError,
   AuthenticationError,
   ConfigurationError,
   GrepvineClient,
@@ -19,12 +20,15 @@ afterEach(() => {
 
 /** A service that exchanges SECRET for numbered tokens and answers other requests. */
 function agent() {
-  // delays: milliseconds before answering each next data request, in arrival order.
+  // delays: milliseconds before answering each next data request, in arrival
+  // order. exchanges: the next answers of the token endpoint.
   const state = {
     tokens: 0,
     refuse: "",
     refuseAll: false,
     delays: [] as number[],
+    exchangeDelay: 0,
+    exchanges: [] as Response[],
   };
   const { client, requests } = fakeClient(
     async (request) => {
@@ -32,6 +36,13 @@ function agent() {
         expect(
           Object.fromEntries(new URLSearchParams(await request.text())),
         ).toEqual({ grant_type: "client_credentials", client_secret: SECRET });
+        const next = state.exchanges.shift();
+        if (next) return next;
+        if (state.exchangeDelay) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, state.exchangeDelay),
+          );
+        }
         state.tokens += 1;
         return json({
           access_token: `gvt_${state.tokens}`,
@@ -240,6 +251,64 @@ it("keeps the new token when a replaced one is refused late", async () => {
   expect(state.tokens).toBe(2);
   expect(await bearers()).toEqual(
     [1, 1, 1, 2, 2].map((n) => `Bearer gvt_${n}`),
+  );
+});
+
+it.each([
+  { access_token: "gvt_x", token_type: "Bearer" },
+  { access_token: "gvt_x", expires_in: 0 },
+  { access_token: "gvt_x", expires_in: -5 },
+  { access_token: "gvt_x", expires_in: "900" },
+  { access_token: "gvt_x", expires_in: null },
+  { expires_in: 900 },
+  { access_token: "", expires_in: 900 },
+])("makes a token answer without a valid expiry an error: %j", async (body) => {
+  const { state, bearers, get } = agent();
+  state.exchanges = [json(body, { headers: { "X-Request-Id": "r1" } })];
+  const error = await get().then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(APIError);
+  expect((error as APIError).code).toBe("invalid_token_response");
+  expect((error as APIError).requestId).toBe("r1");
+  await get();
+  expect(await bearers()).toEqual(["Bearer gvt_1"]); // nothing sent before a valid exchange
+});
+
+it("stops waiting for an exchange when the request is cancelled", async () => {
+  const { state, client, bearers, get } = agent();
+  state.exchangeDelay = 300;
+  const controller = new AbortController();
+  const started = Date.now();
+  const cancelled = client.account.me({ signal: controller.signal });
+  const waiting = get();
+  setTimeout(() => controller.abort(new Error("stop")), 30);
+  await expect(cancelled).rejects.toThrow("stop");
+  expect(Date.now() - started).toBeLessThan(250);
+  await expect(waiting).resolves.toEqual(organization);
+  expect(state.tokens).toBe(1);
+  expect(await bearers()).toEqual(["Bearer gvt_1"]);
+});
+
+it("resends a refused request with the same body", async () => {
+  const { state, client, requests, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  await client.indexes.create({
+    organization: "acme",
+    name: "docs",
+    tags: { team: "a" },
+  });
+  const sent = requests.filter(
+    (r) => r.method === "POST" && !r.url.endsWith("/oauth/token"),
+  );
+  expect(sent.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Bearer gvt_1",
+    "Bearer gvt_2",
+  ]);
+  expect(await Promise.all(sent.map((r) => r.clone().json()))).toEqual(
+    Array(2).fill({ name: "docs", tags: { team: "a" } }),
   );
 });
 
