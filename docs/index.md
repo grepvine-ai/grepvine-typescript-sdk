@@ -470,8 +470,8 @@ request refused for its token is sent once more with a new one. Concurrent
 requests wait for one exchange; a request that is cancelled stops waiting.
 While the current token can still be used, renewing it is one attempt, which
 does not wait after a 429 and is limited to the time left before the token's
-last minute; if it fails once the token can no longer be used, the client
-exchanges again with retries. When that exchange fails, they go on with the current token while
+last minute; if it fails
+more than half a minute past that, the client exchanges again with retries. When that exchange fails, they go on with the current token while
 more than a minute of its lifetime is left; otherwise, or for a token the
 service refused, they throw its error. A request tries to renew a due token
 when it is built and again before it is sent; after two renewals in a row

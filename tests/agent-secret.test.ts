@@ -179,10 +179,14 @@ function hangingExchange() {
   return fakeClient(
     (request) => {
       if (new URL(request.url).pathname === "/oauth/token" && hung.on) {
+        // The clock runs on while the exchange hangs, to its time limit.
+        const start = Date.now();
+        const began = performance.now();
         return new Promise<Response>((_, reject) =>
-          request.signal.addEventListener("abort", () =>
-            reject(request.signal.reason),
-          ),
+          request.signal.addEventListener("abort", () => {
+            vi.setSystemTime(start + (performance.now() - began));
+            reject(request.signal.reason);
+          }),
         );
       }
       if (new URL(request.url).pathname === "/oauth/token") {
@@ -190,14 +194,15 @@ function hangingExchange() {
       }
       return json(organization);
     },
-    { apiKey: undefined, agentSecret: SECRET },
+    { apiKey: undefined, agentSecret: SECRET, timeout: 100 },
   );
 }
 const hung = { on: false };
 
 it("limits an early renewal to the time the token can be kept", async () => {
-  // 150 ms before the token's last minute, a token endpoint that never
-  // answers is given up after 150 ms, and the request goes with the token.
+  // 150 ms before the token's last minute, with 100 ms per attempt, a token
+  // endpoint that never answers is given up when the request is built, then
+  // again when it is sent, at the time limit: the token is kept both times.
   vi.useFakeTimers({ toFake: ["Date"] });
   hung.on = false;
   const { client, requests } = hangingExchange();
@@ -211,11 +216,12 @@ it("limits an early renewal to the time the token can be kept", async () => {
     "Bearer gvt_1",
     "Bearer gvt_1",
   ]);
+  expect(requests.length - data.length).toBe(3);
 });
 
-it("exchanges in full when an early renewal times out at the last minute", async () => {
-  // The early renewal's time limit ends where the token can no longer be
-  // kept: the request then exchanges with retries instead of throwing.
+it("exchanges in full when an early renewal fails well past its limit", async () => {
+  // A failure more than half a minute into the token's last minute is
+  // followed by an exchange with retries, instead of being thrown.
   vi.useFakeTimers({ toFake: ["Date"] });
   let exchanges = 0;
   const { client, requests } = fakeClient(
@@ -227,7 +233,7 @@ it("exchanges in full when an early renewal times out at the last minute", async
       if (exchanges === 2) {
         return new Promise<Response>((_, reject) =>
           request.signal.addEventListener("abort", () => {
-            vi.advanceTimersByTime(150);
+            vi.advanceTimersByTime(30_150);
             reject(request.signal.reason);
           }),
         );
@@ -285,6 +291,20 @@ it("exchanges in full when a refusal drops the token during an early renewal", a
   vi.advanceTimersByTime(721_000);
   await within(2_000, Promise.all([refused, get()]));
   expect(exchanges).toBe(3);
+});
+
+it("renews early with a fractional lifetime", async () => {
+  // The time limit of an early renewal is whole milliseconds.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, requests, get } = agent();
+  state.lifetime = 900.0005;
+  await get();
+  vi.advanceTimersByTime(800_000); // 40,000.5 ms before the last minute
+  await get();
+  expect(requests.filter((r) => r.url.endsWith("/oauth/token"))).toHaveLength(
+    2,
+  );
+  expect(state.tokens).toBe(2);
 });
 
 it("counts a token's lifetime from when its exchange was sent", async () => {
