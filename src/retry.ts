@@ -114,6 +114,15 @@ export interface Signer {
   refused(request: Request): boolean;
 }
 
+/** Whether fetch followed a redirect of `request` to another origin. */
+function redirectedAway(request: Request, response: Response): boolean {
+  return (
+    response.redirected &&
+    !!response.url &&
+    new URL(response.url).origin !== new URL(request.url).origin
+  );
+}
+
 /** How one request is sent, beyond the client's retry policy. */
 export interface SendOptions {
   /**
@@ -192,8 +201,9 @@ export function retryingFetch(
       if (once) return response;
       // A refused token that is still the current one is replaced once; one
       // that another request already replaced costs no exchange, and is
-      // retried once more on top.
-      if (response.status === 401 && sign) {
+      // retried once more on top. A 401 from where a redirect led, which got
+      // no token, refuses none.
+      if (response.status === 401 && sign && !redirectedAway(sent, response)) {
         const current = sign.refused(sent);
         if (current ? !resent : !resentStale) {
           if (current) resent = true;

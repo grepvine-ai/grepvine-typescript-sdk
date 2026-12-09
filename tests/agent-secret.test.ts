@@ -324,6 +324,24 @@ it("counts a token's lifetime from the attempt that got it", async () => {
   expect(exchanges).toBe(3);
 });
 
+it("keeps the token after a 401 from where a redirect led", async () => {
+  // fetch followed a redirect to another origin, which got no token: its 401
+  // refuses none, so nothing is exchanged again or resent.
+  const { state, client, bearers } = agent();
+  const elsewhere = () => {
+    const response = apiError(401, "unauthenticated");
+    Object.defineProperty(response, "redirected", { value: true });
+    Object.defineProperty(response, "url", { value: "http://other.test/x" });
+    return response;
+  };
+  state.answers = [json(organization), elsewhere];
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  await expect(get()).rejects.toBeInstanceOf(AuthenticationError);
+  expect(state.tokens).toBe(1);
+  expect(await bearers()).toEqual(["Bearer gvt_1", "Bearer gvt_1"]);
+});
+
 it("renews early with a fractional lifetime", async () => {
   // The time limit of an early renewal is whole milliseconds.
   vi.useFakeTimers({ toFake: ["Date"] });

@@ -91,10 +91,10 @@ function agentToken(
   // included, asks again, so no attempt goes out with a token that ran out
   // while the request waited.
   let renewAt = 0;
-  // A renewal that fails leaves the current token in use until a minute before
-  // it expires, as botocore keeps credentials whose refresh failed in its
-  // advisory window; after that, or for a refused token, the failure is
-  // thrown. The next request that finds the token due exchanges again.
+  // A token the service has not refused can be kept until a minute before it
+  // expires, as botocore keeps credentials whose refresh failed in its
+  // advisory window: a renewal that fails then leaves it in use (see `renew`).
+  // The next request that finds the token due exchanges again.
   let keepUntil = 0;
   // Renewals that failed in a row, since the last exchange that succeeded.
   // After two, the current token is used without trying again until it can no
