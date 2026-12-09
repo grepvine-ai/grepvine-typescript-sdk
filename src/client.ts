@@ -82,6 +82,11 @@ function agentToken(
   // included, asks again, so no attempt goes out with a token that ran out
   // while the request waited.
   let renewAt = 0;
+  // A renewal that fails leaves the current token in use until a minute before
+  // it expires, as botocore keeps credentials whose refresh failed in its
+  // advisory window; after that, or for a refused token, the failure is
+  // thrown. The next request that finds the token due exchanges again.
+  let keepUntil = 0;
   let pending: Promise<string> | undefined;
   const exchange = async () => {
     const response = await send(
@@ -138,14 +143,23 @@ function agentToken(
         requestId: response.headers.get("x-request-id") ?? undefined,
       });
     }
+    const now = Date.now();
     token = fresh;
-    renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
+    renewAt = now + Math.max(lifetime - 180, lifetime / 2) * 1000;
+    keepUntil = now + (lifetime - 60) * 1000;
     return token;
   };
+  // Requests waiting for the same exchange share its outcome, the fallback
+  // to the current token included.
   const get = (): Promise<string> =>
     Date.now() < renewAt
       ? Promise.resolve(token)
-      : (pending ??= exchange().finally(() => (pending = undefined)));
+      : (pending ??= exchange()
+          .catch((error: unknown) => {
+            if (Date.now() < keepUntil) return token;
+            throw error;
+          })
+          .finally(() => (pending = undefined)));
   return {
     /**
      * Take `request` as one to sign with the agent token, on every attempt.
@@ -184,6 +198,7 @@ function agentToken(
         return false;
       }
       renewAt = 0;
+      keepUntil = 0; // never the fallback of a failed renewal
       return true;
     },
   };

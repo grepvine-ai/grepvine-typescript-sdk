@@ -106,6 +106,55 @@ it("exchanges once and renews shortly before expiry", async () => {
   ]);
 });
 
+const invalidClient = () =>
+  json(
+    {
+      error: "invalid_client",
+      error_description: "the agent secret is not valid",
+    },
+    { status: 401 },
+  );
+
+it("keeps the current token when renewing it fails", async () => {
+  // As botocore does in its advisory window: requests waiting for a renewal
+  // that failed go on with the current token while more than a minute of its
+  // lifetime is left, and the next request exchanges again.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, bearers, get } = agent();
+  await get();
+  vi.advanceTimersByTime(721_000);
+  // Signed when built and again as sent: each waits for a renewal that fails.
+  state.exchanges = [invalidClient(), invalidClient()];
+  await Promise.all([get(), get(), get()]);
+  await get();
+  expect(state.tokens).toBe(2);
+  expect(await bearers()).toEqual([
+    ...Array(4).fill("Bearer gvt_1"),
+    "Bearer gvt_2",
+  ]);
+});
+
+it("throws a failed renewal in the token's last minute", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, bearers, get } = agent();
+  await get();
+  vi.advanceTimersByTime(841_000);
+  state.exchanges = [invalidClient()];
+  await expect(get()).rejects.toThrow(AuthenticationError);
+  expect(await bearers()).toEqual(["Bearer gvt_1"]);
+});
+
+it("does not keep a refused token when renewing it fails", async () => {
+  const { state, bearers, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  state.exchanges = [invalidClient()];
+  const error = await get().catch((e) => e);
+  expect(error).toBeInstanceOf(AuthenticationError);
+  expect(error.code).toBe("invalid_client");
+  expect(await bearers()).toEqual(["Bearer gvt_1", "Bearer gvt_1"]);
+});
+
 it("exchanges a refused token again and resends the request once", async () => {
   const { state, bearers, get } = agent();
   await get();

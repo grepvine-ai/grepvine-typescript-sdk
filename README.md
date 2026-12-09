@@ -469,7 +469,10 @@ when less than three minutes of its lifetime are left (half, for a token shorter
 than six minutes) or after the service refuses it, and sends only the token with requests. Every attempt of a request,
 retries included, carries a token that is still good when it is sent, and a
 request refused for its token is sent once more with a new one. Concurrent
-requests wait for one exchange; a request that is cancelled stops waiting. A
+requests wait for one exchange; a request that is cancelled stops waiting.
+When that exchange fails, they go on with the current token while more than a
+minute of its lifetime is left; otherwise, or for a token the service refused,
+they throw its error. The next request exchanges again. A
 call given its own `fetch` is signed with the current token but goes through
 that fetch as it is, without the client's retries: a refusal there throws, and
 the next request gets a new token. A secret that is not valid, revoked or
