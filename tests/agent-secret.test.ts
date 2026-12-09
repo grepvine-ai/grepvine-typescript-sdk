@@ -6,6 +6,7 @@ import {
   AuthenticationError,
   ConfigurationError,
   GrepvineClient,
+  RetryPolicy,
 } from "../src/index.js";
 import { apiError, fakeClient, json } from "./fake.js";
 
@@ -18,7 +19,7 @@ afterEach(() => {
 
 /** A service that exchanges SECRET for numbered tokens and answers other requests. */
 function agent() {
-  const state = { tokens: 0, refuse: "" };
+  const state = { tokens: 0, refuse: "", refuseAll: false };
   const { client, requests } = fakeClient(
     async (request) => {
       if (new URL(request.url).pathname === "/oauth/token") {
@@ -33,7 +34,10 @@ function agent() {
           scope: "search read",
         });
       }
-      if (request.headers.get("Authorization") === state.refuse) {
+      if (
+        state.refuseAll ||
+        request.headers.get("Authorization") === state.refuse
+      ) {
         return apiError(401, "unauthenticated");
       }
       return json(organization);
@@ -71,16 +75,97 @@ it("exchanges once and renews shortly before expiry", async () => {
   ]);
 });
 
-it("exchanges a refused token again", async () => {
+it("exchanges a refused token again and resends the request once", async () => {
   const { state, bearers, get } = agent();
   await get();
   state.refuse = "Bearer gvt_1";
-  await expect(get()).rejects.toThrow(AuthenticationError);
   await get();
+  state.refuse = "Bearer gvt_2";
+  state.refuseAll = true;
+  await expect(get()).rejects.toThrow(AuthenticationError);
+  state.refuseAll = false;
+  await get();
+  expect(state.tokens).toBe(4);
   expect(await bearers()).toEqual([
     "Bearer gvt_1",
     "Bearer gvt_1",
     "Bearer gvt_2",
+    "Bearer gvt_2",
+    "Bearer gvt_3",
+    "Bearer gvt_4",
+  ]);
+});
+
+/**
+ * A service whose tokens live 900 seconds and are refused from then on, with
+ * `answer` deciding each data request that carries a live token.
+ */
+function expiring(answer: (attempt: number) => Response | Promise<Response>) {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: 0 });
+  const expiry = new Map<string, number>();
+  const seen: [number, string, number][] = [];
+  let attempts = 0;
+  const { client } = fakeClient(
+    async (request) => {
+      if (new URL(request.url).pathname === "/oauth/token") {
+        const token = `gvt_${expiry.size + 1}`;
+        expiry.set(`Bearer ${token}`, Date.now() + 900_000);
+        return json({ access_token: token, expires_in: 900 });
+      }
+      const bearer = request.headers.get("Authorization") ?? "";
+      const response =
+        Date.now() >= (expiry.get(bearer) ?? 0)
+          ? apiError(401, "unauthenticated")
+          : await answer(++attempts);
+      seen.push([Date.now() / 1000, bearer, response.status]);
+      return response;
+    },
+    {
+      apiKey: undefined,
+      agentSecret: SECRET,
+      retry: new RetryPolicy({ retryAfterJitter: 0 }),
+    },
+  );
+  return { client, seen };
+}
+
+it("renews the token of a request held back by 429s", async () => {
+  const { client, seen } = expiring((attempt) =>
+    attempt === 2 || attempt === 3
+      ? apiError(429, "rate_limited", { "Retry-After": "31" })
+      : json(organization),
+  );
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.setSystemTime(839_000);
+  const late = get();
+  await vi.advanceTimersByTimeAsync(62_000);
+  await expect(late).resolves.toEqual(organization);
+  expect(seen).toEqual([
+    [0, "Bearer gvt_1", 200],
+    [839, "Bearer gvt_1", 429],
+    [870, "Bearer gvt_2", 429],
+    [901, "Bearer gvt_2", 200],
+  ]);
+});
+
+it("renews the token of a request retried after slow 5xx answers", async () => {
+  const { client, seen } = expiring(async (attempt) => {
+    if (attempt === 1) return json(organization);
+    await new Promise((resolve) => setTimeout(resolve, 31_000));
+    return attempt === 4 ? json(organization) : apiError(503, "unavailable");
+  });
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.setSystemTime(839_000);
+  const late = get();
+  await vi.advanceTimersByTimeAsync(100_000);
+  await expect(late).resolves.toEqual(organization);
+  expect(seen.map(([, bearer, status]) => [bearer, status])).toEqual([
+    ["Bearer gvt_1", 200],
+    ["Bearer gvt_1", 503],
+    ["Bearer gvt_2", 503],
+    ["Bearer gvt_2", 200],
   ]);
 });
 

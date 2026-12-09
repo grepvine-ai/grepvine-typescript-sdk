@@ -54,6 +54,8 @@ function normalizeEndpoint(raw: string): string {
   return endpoint.endsWith("/v1") ? endpoint : `${endpoint}/v1`;
 }
 
+type AgentToken = ReturnType<typeof agentToken>;
+
 /**
  * A token exchanged for an agent secret, exchanged again shortly before it
  * expires or after the service refused it. The secret goes only to the token
@@ -66,6 +68,10 @@ function agentToken(
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
+  // A token is renewed once less than a minute (or, for a token of under two
+  // minutes, half its lifetime) is left. Every attempt of a request, retries
+  // included, asks again, so no attempt goes out with a token that ran out
+  // while the request waited.
   let renewAt = 0;
   let pending: Promise<string> | undefined;
   const exchange = async () => {
@@ -90,9 +96,43 @@ function agentToken(
       Date.now() < renewAt
         ? Promise.resolve(token)
         : (pending ??= exchange().finally(() => (pending = undefined))),
-    forget: () => {
-      renewAt = 0;
+    /** Exchange again on the next request, unless `refused` was already replaced. */
+    forget: (refused: string) => {
+      if (refused === token) renewAt = 0;
     },
+  };
+}
+
+/**
+ * A `fetch` that signs each attempt with the agent's current token, renewed
+ * when needed, rather than with the token of the request's first attempt. A
+ * request the service refuses for its token is sent once more with a new one.
+ * Requests that carry no `Authorization` header (the token exchange itself, a
+ * login session) are sent as they are.
+ */
+function signingFetch(
+  fetchImpl: typeof fetch,
+  agent: () => AgentToken | undefined,
+): typeof fetch {
+  return async (input, init) => {
+    const request = new Request(input, init);
+    const token = agent();
+    if (!token || !request.headers.has("Authorization")) {
+      return fetchImpl(request);
+    }
+    const signed = async (attempt: Request) => {
+      const bearer = await token.get();
+      attempt.headers.set("Authorization", `Bearer ${bearer}`);
+      return { bearer, response: await fetchImpl(attempt) };
+    };
+    const first = await signed(request.clone());
+    if (first.response.status !== 401) return first.response;
+    token.forget(first.bearer);
+    request.signal.throwIfAborted();
+    await first.response.body?.cancel();
+    const second = await signed(request);
+    if (second.response.status === 401) token.forget(second.bearer);
+    return second.response;
   };
 }
 
@@ -184,15 +224,16 @@ export class GrepvineClient extends GrepvineApi {
       throw new RangeError("timeout must be a positive number of milliseconds");
     }
     const session = { cookies: [] as string[], csrfToken: "" };
+    const { apiKey, agentSecret } = settings;
+    let agent: AgentToken | undefined;
+    // Each attempt, retries included, is signed as it is sent, so that it
+    // carries a token that is still good then.
     const send = retryingFetch(
-      options.fetch ?? globalThis.fetch,
+      signingFetch(options.fetch ?? globalThis.fetch, () => agent),
       options.retry ?? new RetryPolicy(),
       timeout,
     );
-    const { apiKey, agentSecret } = settings;
-    const agent = agentSecret
-      ? agentToken(agentSecret, endpoint, send)
-      : undefined;
+    if (agentSecret) agent = agentToken(agentSecret, endpoint, send);
     const client = createClient({
       baseUrl: endpoint,
       throwOnError: true,
@@ -248,8 +289,6 @@ export class GrepvineClient extends GrepvineApi {
     });
 
     client.interceptors.response.use((response, _request, opts) => {
-      // A refused agent token is exchanged again on the next request.
-      if (response.status === 401) agent?.forget();
       if (response.ok && opts.url === "/auth/login") {
         session.csrfToken = response.headers.get("x-csrf-token") ?? "";
         session.cookies = response.headers
