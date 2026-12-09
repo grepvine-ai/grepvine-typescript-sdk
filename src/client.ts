@@ -108,58 +108,47 @@ function agentToken(
     renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
     return token;
   };
+  const get = (): Promise<string> =>
+    Date.now() < renewAt
+      ? Promise.resolve(token)
+      : (pending ??= exchange().finally(() => (pending = undefined)));
   return {
-    get: (): Promise<string> =>
-      Date.now() < renewAt
-        ? Promise.resolve(token)
-        : (pending ??= exchange().finally(() => (pending = undefined))),
-    /** Exchange again on the next request, unless `refused` was already replaced. */
-    forget: (refused: string) => {
-      if (refused === token) renewAt = 0;
+    /**
+     * Sign an attempt with the current token, renewing it first when it is
+     * due. A request without an `Authorization` header (the exchange itself, a
+     * login session) is left as it is. A cancelled request stops waiting for
+     * an exchange in progress, which goes on for the requests still waiting.
+     */
+    sign: async (request: Request, signal: AbortSignal): Promise<void> => {
+      if (!request.headers.has("Authorization")) return;
+      const bearer = await untilAborted(get, signal);
+      request.headers.set("Authorization", `Bearer ${bearer}`);
+    },
+    /**
+     * The service refused the token `request` carries: exchange again on the
+     * next attempt, unless another request already replaced that token.
+     * Returns whether the request was signed with a token.
+     */
+    refused: (request: Request): boolean => {
+      const bearer = request.headers.get("Authorization");
+      if (!bearer) return false;
+      if (bearer === `Bearer ${token}`) renewAt = 0;
+      return true;
     },
   };
 }
 
 /**
- * A `fetch` that signs each attempt with the agent's current token, renewed
- * when needed, rather than with the token of the request's first attempt. A
- * request the service refuses for its token is sent once more with a new one.
- * Requests that carry no `Authorization` header (the token exchange itself, a
- * login session) are sent as they are.
+ * The promise `start` returns, or the abort of `signal` if that comes first.
+ * `start` is not called once `signal` is aborted, so no work is left behind
+ * with nobody to handle its failure.
  */
-function signingFetch(
-  fetchImpl: typeof fetch,
-  agent: () => AgentToken | undefined,
-): typeof fetch {
-  return async (input, init) => {
-    const request = new Request(input, init);
-    const token = agent();
-    if (!token || !request.headers.has("Authorization")) {
-      return fetchImpl(request);
-    }
-    const signed = async (attempt: Request) => {
-      const bearer = await untilAborted(token.get(), attempt.signal);
-      attempt.headers.set("Authorization", `Bearer ${bearer}`);
-      return { bearer, response: await fetchImpl(attempt) };
-    };
-    const first = await signed(request.clone());
-    if (first.response.status !== 401) return first.response;
-    token.forget(first.bearer);
-    request.signal.throwIfAborted();
-    await first.response.body?.cancel();
-    const second = await signed(request);
-    if (second.response.status === 401) token.forget(second.bearer);
-    return second.response;
-  };
-}
-
-/**
- * `promise`, or the abort of `signal` if that comes first. A cancelled request
- * stops waiting for an exchange in progress, which goes on for the requests
- * that still wait for it.
- */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function untilAborted<T>(
+  start: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason);
+  const promise = start();
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
@@ -260,11 +249,13 @@ export class GrepvineClient extends GrepvineApi {
     const { apiKey, agentSecret } = settings;
     let agent: AgentToken | undefined;
     // Each attempt, retries included, is signed as it is sent, so that it
-    // carries a token that is still good then.
+    // carries a token that is still good then, and a request refused for its
+    // token is sent once more with a new one.
     const send = retryingFetch(
-      signingFetch(options.fetch ?? globalThis.fetch, () => agent),
+      options.fetch ?? globalThis.fetch,
       options.retry ?? new RetryPolicy(),
       timeout,
+      () => agent,
     );
     if (agentSecret) agent = agentToken(agentSecret, endpoint, send);
     const client = createClient({
@@ -274,8 +265,8 @@ export class GrepvineClient extends GrepvineApi {
       fetch: send as typeof fetch,
       // In a browser without credentials, the browser keeps the session cookie.
       credentials: apiKey || agentSecret ? undefined : "include",
-      // With an agent secret, the value only marks the request as signed:
-      // signingFetch replaces it with the current token on every attempt.
+      // With an agent secret, the value only marks the request as signed: the
+      // agent token replaces it with the current token on every attempt.
       auth: (auth) =>
         auth.scheme !== "bearer" || session.cookies.length
           ? undefined

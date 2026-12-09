@@ -92,6 +92,14 @@ export function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
+/** Signs requests with a short-lived token; see {@link retryingFetch}. */
+export interface Signer {
+  /** Sign an attempt with the current token, renewing it first if it is due. */
+  sign(request: Request, signal: AbortSignal): Promise<void>;
+  /** Drop the refused token; whether the request was signed with a token. */
+  refused(request: Request): boolean;
+}
+
 /**
  * A `fetch` that sends the same request (same body, same `Idempotency-Key`)
  * until it succeeds or the policy gives up, with a time limit per attempt.
@@ -99,24 +107,32 @@ export function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
  * Every answer is returned except a `429` that exhausted the wait budget,
  * which is thrown as a {@link RateLimitedError}. A `429` pauses every request
  * sent through the same `fetch`.
+ *
+ * With a signer, each attempt is signed before its time limit starts, and a
+ * request refused with `401` for its token is sent once more, not counted as
+ * an attempt.
  */
 export function retryingFetch(
   fetchImpl: typeof fetch,
   policy: RetryPolicy,
   timeout: number,
+  signer: () => Signer | undefined = () => undefined,
 ): (request: Request) => Promise<Response> {
   let pausedUntil = 0;
   return async (request) => {
     const { signal } = request;
     let attempt = 1;
     let throttled = 0;
+    let resent = false;
     while (true) {
       await sleep(pausedUntil - Date.now(), signal);
       signal.throwIfAborted();
+      const sent = request.clone();
+      await signer()?.sign(sent, signal);
       const limit = AbortSignal.timeout(timeout);
       let response: Response;
       try {
-        response = await fetchImpl(request.clone(), {
+        response = await fetchImpl(sent, {
           signal: AbortSignal.any([signal, limit]),
         });
       } catch (error) {
@@ -133,6 +149,11 @@ export function retryingFetch(
           );
         }
         await sleep(policy.backoffFor(attempt++), signal);
+        continue;
+      }
+      if (response.status === 401 && signer()?.refused(sent) && !resent) {
+        resent = true;
+        await response.body?.cancel();
         continue;
       }
       if (response.status === 429) {

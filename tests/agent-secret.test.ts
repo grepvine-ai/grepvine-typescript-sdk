@@ -7,6 +7,7 @@ import {
   AuthenticationError,
   ConfigurationError,
   GrepvineClient,
+  type GrepvineClientOptions,
   RetryPolicy,
 } from "../src/index.js";
 import { apiError, fakeClient, json } from "./fake.js";
@@ -19,7 +20,7 @@ afterEach(() => {
 });
 
 /** A service that exchanges SECRET for numbered tokens and answers other requests. */
-function agent() {
+function agent(options: GrepvineClientOptions = {}) {
   // delays: milliseconds before answering each next data request, in arrival
   // order. exchanges: the next answers of the token endpoint.
   const state = {
@@ -29,6 +30,8 @@ function agent() {
     delays: [] as number[],
     exchangeDelay: 0,
     exchanges: [] as Response[],
+    lifetime: 900,
+    refusal: undefined as (() => Response) | undefined,
   };
   const { client, requests } = fakeClient(
     async (request) => {
@@ -47,7 +50,7 @@ function agent() {
         return json({
           access_token: `gvt_${state.tokens}`,
           token_type: "Bearer",
-          expires_in: 900,
+          expires_in: state.lifetime,
           scope: "search read",
         });
       }
@@ -57,11 +60,11 @@ function agent() {
         state.refuseAll ||
         request.headers.get("Authorization") === state.refuse
       ) {
-        return apiError(401, "unauthenticated");
+        return state.refusal?.() ?? apiError(401, "unauthenticated");
       }
       return json(organization);
     },
-    { apiKey: undefined, agentSecret: SECRET },
+    { apiKey: undefined, agentSecret: SECRET, ...options },
   );
   /** The bearer each data request carried; the secret never leaves the token endpoint. */
   const bearers = async () => {
@@ -292,7 +295,11 @@ it("stops waiting for an exchange when the request is cancelled", async () => {
 });
 
 it("resends a refused request with the same body", async () => {
-  const { state, client, requests, get } = agent();
+  // One attempt: a resend does not count as one, and a consumed body could not
+  // be hidden by a retry.
+  const { state, client, requests, get } = agent({
+    retry: new RetryPolicy({ maxAttempts: 1 }),
+  });
   await get();
   state.refuse = "Bearer gvt_1";
   await client.indexes.create({
@@ -310,6 +317,59 @@ it("resends a refused request with the same body", async () => {
   expect(await Promise.all(sent.map((r) => r.clone().json()))).toEqual(
     Array(2).fill({ name: "docs", tags: { team: "a" } }),
   );
+});
+
+it("starts no exchange for a request cancelled after a refusal", async () => {
+  // The request is cancelled while the refusal's body is being discarded.
+  const controller = new AbortController();
+  const { state, client, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  state.refusal = () =>
+    new Response(
+      new ReadableStream({
+        cancel: () => controller.abort(new Error("stop")),
+      }),
+      { status: 401 },
+    );
+  state.exchanges = [
+    json(
+      { error: "invalid_client", error_description: "revoked" },
+      { status: 401 },
+    ),
+  ];
+  await expect(
+    client.account.me({ signal: controller.signal }),
+  ).rejects.toThrow("stop");
+  expect(state.exchanges).toHaveLength(1); // the secret was not exchanged again
+});
+
+it("does not count waiting for a throttled exchange against the attempt", async () => {
+  // The exchange is told to wait 400 ms; the request's single attempt has 200.
+  const { state, get } = agent({
+    timeout: 200,
+    retry: new RetryPolicy({
+      maxAttempts: 1,
+      defaultRetryAfter: 400,
+      retryAfterJitter: 0,
+    }),
+  });
+  state.exchanges = [apiError(429, "rate_limited")];
+  await expect(get()).resolves.toEqual(organization);
+  expect(state.tokens).toBe(1);
+});
+
+it("renews a short token at half its lifetime", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { state, get } = agent();
+  state.lifetime = 120;
+  await get();
+  vi.advanceTimersByTime(59_000);
+  await get();
+  expect(state.tokens).toBe(1);
+  vi.advanceTimersByTime(1_000);
+  await get();
+  expect(state.tokens).toBe(2);
 });
 
 it("takes the secret from the environment over a key in the file", () => {
