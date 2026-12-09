@@ -70,7 +70,7 @@ it("exchanges once and renews shortly before expiry", async () => {
   const { state, requests, bearers, get } = agent();
   await get();
   await get();
-  vi.advanceTimersByTime(839_000);
+  vi.advanceTimersByTime(719_000);
   await get();
   vi.advanceTimersByTime(1_000);
   await get();
@@ -145,15 +145,15 @@ it("renews the token of a request held back by 429s", async () => {
   );
   const get = () => client.organizations.get({ organization: "acme" });
   await get();
-  vi.setSystemTime(839_000);
+  vi.setSystemTime(719_000);
   const late = get();
   await vi.advanceTimersByTimeAsync(62_000);
   await expect(late).resolves.toEqual(organization);
   expect(seen).toEqual([
     [0, "Bearer gvt_1", 200],
-    [839, "Bearer gvt_1", 429],
-    [870, "Bearer gvt_2", 429],
-    [901, "Bearer gvt_2", 200],
+    [719, "Bearer gvt_1", 429],
+    [750, "Bearer gvt_2", 429],
+    [781, "Bearer gvt_2", 200],
   ]);
 });
 
@@ -165,7 +165,7 @@ it("renews the token of a request retried after slow 5xx answers", async () => {
   });
   const get = () => client.organizations.get({ organization: "acme" });
   await get();
-  vi.setSystemTime(839_000);
+  vi.setSystemTime(719_000);
   const late = get();
   await vi.advanceTimersByTimeAsync(100_000);
   await expect(late).resolves.toEqual(organization);
@@ -210,7 +210,7 @@ it("lets concurrent requests share one renewal", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const { state, bearers, get } = agent();
   await get();
-  vi.advanceTimersByTime(840_000);
+  vi.advanceTimersByTime(720_000);
   await Promise.all(Array.from({ length: 8 }, get));
   expect(state.tokens).toBe(2);
   expect(await bearers()).toEqual([

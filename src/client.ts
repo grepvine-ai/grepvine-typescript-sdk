@@ -68,8 +68,8 @@ function agentToken(
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
-  // A token is renewed once less than a minute (or, for a token of under two
-  // minutes, half its lifetime) is left. Every attempt of a request, retries
+  // A token is renewed once less than three minutes (or, for a token of under
+  // six minutes, half its lifetime) are left. Every attempt of a request, retries
   // included, asks again, so no attempt goes out with a token that ran out
   // while the request waited.
   let renewAt = 0;
@@ -88,7 +88,7 @@ function agentToken(
     if (!response.ok) throw mapError(response.status, response.headers, body);
     const lifetime = Number(body.expires_in);
     token = body.access_token;
-    renewAt = Date.now() + Math.max(lifetime - 60, lifetime / 2) * 1000;
+    renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
     return token;
   };
   return {
