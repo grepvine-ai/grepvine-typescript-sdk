@@ -14,7 +14,12 @@ import {
   mapError,
 } from "./errors.js";
 import { DeviceLogin, Documents, Indexes } from "./resources.js";
-import { type Once, RetryPolicy, discard, retryingFetch } from "./retry.js";
+import {
+  RetryPolicy,
+  type SendOptions,
+  discard,
+  retryingFetch,
+} from "./retry.js";
 
 /**
  * Options of {@link GrepvineClient}. Every one is optional.
@@ -74,7 +79,7 @@ type AgentToken = ReturnType<typeof agentToken>;
 function agentToken(
   secret: string,
   endpoint: string,
-  send: (request: Request, once?: Once) => Promise<Response>,
+  send: (request: Request, options?: SendOptions) => Promise<Response>,
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
@@ -102,7 +107,9 @@ function agentToken(
   // kept: a failure then leaves it in use. Otherwise the exchange is retried
   // like any other request.
   const exchange = async (once: boolean) => {
-    const sentAt = Date.now();
+    // When the attempt that got the answer was sent: the token's times count
+    // from there, not from before earlier attempts and pauses.
+    let sentAt = Date.now();
     const left = keepUntil - sentAt;
     const response = await send(
       new Request(url, {
@@ -114,7 +121,13 @@ function agentToken(
           client_secret: secret,
         }),
       }),
-      once && left > 0 ? { timeout: Math.max(1, Math.floor(left)) } : undefined,
+      {
+        once:
+          once && left > 0
+            ? { timeout: Math.max(1, Math.floor(left)) }
+            : undefined,
+        onAttempt: (at) => (sentAt = at),
+      },
     );
     if (
       response.type === "opaqueredirect" ||

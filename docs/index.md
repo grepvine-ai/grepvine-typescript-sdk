@@ -464,20 +464,24 @@ for await (const hit of agent.search.query({
 
 The client exchanges the secret for a short-lived token, exchanges it again
 when less than three minutes of its lifetime are left (half, for a token shorter
-than six minutes) or after the service refuses it, and sends only the token with requests. Every attempt of a request,
-retries included, carries a token that is still good when it is sent, and a
-request refused for its token is sent once more with a new one. Concurrent
-requests wait for one exchange; a request that is cancelled stops waiting.
-While the current token can still be used, renewing it is one attempt, which
-does not wait after a 429 and is limited to the time left before the token's
-last minute; if it fails
-more than half a minute past that, the client exchanges again with retries. When that exchange fails, they go on with the current token while
-more than a minute of its lifetime is left; otherwise, or for a token the
-service refused, they throw its error. A request tries to renew a due token
-when it is built and again before it is sent; after two renewals in a row
-failed, requests use the current token without trying again until its last
-minute. A
-call given its own `fetch` is signed with the current token but goes through
+than six minutes) or after the service refuses it, and sends only the token
+with requests. Every attempt of a request, retries included, carries a token
+that is still good when it is sent, and a request refused for its token is sent
+once more with a new one. Concurrent requests wait for one exchange and share
+its outcome; a request that is cancelled stops waiting.
+
+A token the service has not refused can be kept until a minute before it
+expires. Renewing a token that can still be kept is one attempt, which does
+not wait after a 429 and is limited to the time left until then. If that
+attempt fails, requests go on with the current token, also when the failure
+comes up to half a minute late; if it fails later, or the service refused the
+token meanwhile, the client exchanges again with retries. An exchange with
+retries, made in the token's last minute or with no token to keep, throws its
+error when it fails. A request tries to renew a due token when it is built and
+again before it is sent; after two renewals in a row failed, requests use the
+current token without trying again until its last minute.
+
+A call given its own `fetch` is signed with the current token but goes through
 that fetch as it is, without the client's retries: a refusal there throws, and
 the next request gets a new token. A secret that is not valid, revoked or
 expired, or that belongs to a disabled agent, throws `AuthenticationError` with

@@ -114,6 +114,17 @@ export interface Signer {
   refused(request: Request): boolean;
 }
 
+/** How one request is sent, beyond the client's retry policy. */
+export interface SendOptions {
+  /**
+   * Send the request once: no retry, no pause after a `429` and no wait for a
+   * pause, within `timeout` milliseconds or the client's own limit if shorter.
+   */
+  once?: { timeout: number };
+  /** Called with the time each attempt is sent. */
+  onAttempt?: (sentAt: number) => void;
+}
+
 /**
  * A `fetch` that sends the same request (same body, same `Idempotency-Key`)
  * until it succeeds or the policy gives up, with a time limit per attempt.
@@ -126,22 +137,15 @@ export interface Signer {
  * request refused with `401` for its token is sent once more with a new one,
  * not counted as an attempt.
  */
-/**
- * Send a request once: no retry, no pause after a `429` and no wait for a
- * pause, within `timeout` milliseconds or the client's own limit if shorter.
- */
-export interface Once {
-  timeout: number;
-}
-
 export function retryingFetch(
   fetchImpl: typeof fetch,
   policy: RetryPolicy,
   timeout: number,
   signer: () => Signer | undefined = () => undefined,
-): (request: Request, once?: Once) => Promise<Response> {
+): (request: Request, options?: SendOptions) => Promise<Response> {
   let pausedUntil = 0;
-  return async (request, once) => {
+  return async (request, options = {}) => {
+    const { once, onAttempt } = options;
     const limitMs = once ? Math.min(once.timeout, timeout) : timeout;
     const { signal } = request;
     let attempt = 1;
@@ -163,6 +167,7 @@ export function retryingFetch(
       }
       signal.throwIfAborted();
       const limit = AbortSignal.timeout(limitMs);
+      onAttempt?.(Date.now());
       let response: Response;
       try {
         response = await fetchImpl(sent, {

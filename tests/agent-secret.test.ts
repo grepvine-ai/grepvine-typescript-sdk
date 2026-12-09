@@ -293,6 +293,35 @@ it("exchanges in full when a refusal drops the token during an early renewal", a
   expect(exchanges).toBe(3);
 });
 
+it("counts a token's lifetime from the attempt that got it", async () => {
+  // The first attempt of the exchange takes 100 seconds and fails; the token
+  // of the second is renewed 720 seconds after that one was sent.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let exchanges = 0;
+  const { client } = fakeClient(
+    (request) => {
+      if (new URL(request.url).pathname !== "/oauth/token") {
+        return json(organization);
+      }
+      exchanges += 1;
+      if (exchanges === 1) {
+        vi.advanceTimersByTime(100_000);
+        return apiError(503, "unavailable");
+      }
+      return json({ access_token: `gvt_${exchanges}`, expires_in: 900 });
+    },
+    { apiKey: undefined, agentSecret: SECRET },
+  );
+  const get = () => client.organizations.get({ organization: "acme" });
+  await get();
+  vi.advanceTimersByTime(719_000);
+  await get();
+  expect(exchanges).toBe(2);
+  vi.advanceTimersByTime(1_000);
+  await get();
+  expect(exchanges).toBe(3);
+});
+
 it("renews early with a fractional lifetime", async () => {
   // The time limit of an early renewal is whole milliseconds.
   vi.useFakeTimers({ toFake: ["Date"] });
