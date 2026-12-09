@@ -465,8 +465,8 @@ for await (const hit of agent.search.query({
 ```
 
 The client exchanges the secret for a short-lived token, exchanges it again
-when less than three minutes of its lifetime are left or after the service
-refuses it, and sends only the token with requests. Every attempt of a request,
+when less than three minutes of its lifetime are left (half, for a token shorter
+than six minutes) or after the service refuses it, and sends only the token with requests. Every attempt of a request,
 retries included, carries a token that is still good when it is sent, and a
 request refused for its token is sent once more with a new one. Concurrent
 requests wait for one exchange; a request that is cancelled stops waiting. A

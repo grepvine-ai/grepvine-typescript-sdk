@@ -380,7 +380,9 @@ export class GrepvineClient extends GrepvineApi {
     client.interceptors.response.use((response, request, opts) => {
       // A refusal through the client's fetch was handled there; one through a
       // fetch given to one call drops the token here, for the next request.
-      if (response.status === 401) agent?.refused(request);
+      // A request the client did not sign carries no token of ours.
+      if (response.status === 401 && agent?.owns(request))
+        agent.refused(request);
       if (response.ok && opts.url === "/auth/login") {
         session.csrfToken = response.headers.get("x-csrf-token") ?? "";
         session.cookies = response.headers

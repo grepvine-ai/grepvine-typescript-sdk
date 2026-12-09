@@ -623,7 +623,7 @@ it("leaves Authorization alone on an operation without a bearer token", async ()
 it("leaves a caller's own Authorization alone whatever its value", async () => {
   // Even a token this client issued earlier, given by the caller, is theirs:
   // it is not replaced, and its refusal is not resent.
-  const { state, client, requests, get } = agent();
+  const { state, client, requests, get, bearers } = agent();
   await get();
   state.refuse = "Bearer gvt_1";
   await expect(
@@ -636,7 +636,11 @@ it("leaves a caller's own Authorization alone whatever its value", async () => {
   expect(login.map((r) => r.headers.get("Authorization"))).toEqual([
     "Bearer gvt_1",
   ]);
+  // The refusal of the caller's request does not drop the client's token.
+  state.refuse = "";
+  await get();
   expect(state.tokens).toBe(1);
+  expect((await bearers()).at(-1)).toBe("Bearer gvt_1");
 });
 
 it("signs an operation that takes a bearer token over a header given to the call", async () => {
