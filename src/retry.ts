@@ -92,6 +92,15 @@ export function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
+/**
+ * Let go of a response that will not be read. Its cancellation is not awaited:
+ * it settles only once every branch of a cloned body is done, which a fetch
+ * that kept an unread clone never does.
+ */
+export function discard(response: Response): void {
+  response.body?.cancel().catch(() => {});
+}
+
 /** Signs requests with a short-lived token; see {@link retryingFetch}. */
 export interface Signer {
   /** Whether the request, as it enters the retries, is one to sign. */
@@ -174,7 +183,7 @@ export function retryingFetch(
         if (current ? !resent : !resentStale) {
           if (current) resent = true;
           else resentStale = true;
-          await response.body?.cancel();
+          discard(response);
           continue;
         }
       }
@@ -191,11 +200,11 @@ export function retryingFetch(
         }
         throttled += delay;
         pausedUntil = Math.max(pausedUntil, Date.now() + delay);
-        await response.body?.cancel();
+        discard(response);
         continue;
       }
       if (response.status >= 500 && attempt < policy.maxAttempts) {
-        await response.body?.cancel();
+        discard(response);
         await sleep(policy.backoffFor(attempt++), signal);
         continue;
       }

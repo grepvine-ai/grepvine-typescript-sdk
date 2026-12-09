@@ -571,6 +571,59 @@ it("reports a token answer cut off as a transport error", async () => {
   await expect(get()).rejects.toBeInstanceOf(TransportError);
 });
 
+/** `promise`, or a failure after `ms`: a test of something that must not hang. */
+function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms),
+    ),
+  ]);
+}
+
+it("does not wait for a refusal's body when a fetch kept an unread clone", async () => {
+  // Cancelling one branch of a cloned body settles only when the other branch
+  // is done too; the resend must not wait for that.
+  const { state, get } = agent();
+  const kept: Response[] = [];
+  await get();
+  state.refuse = "Bearer gvt_1";
+  state.refusal = () => {
+    const refusal = apiError(401, "unauthenticated");
+    kept.push(refusal.clone());
+    return refusal;
+  };
+  await expect(within(1_000, get())).resolves.toEqual(organization);
+  state.answers = [
+    () => {
+      const failure = apiError(503, "unavailable");
+      kept.push(failure.clone());
+      return failure;
+    },
+  ];
+  await expect(within(1_000, get())).resolves.toEqual(organization);
+  expect(kept).toHaveLength(2);
+});
+
+it("leaves a caller's own Authorization alone whatever its value", async () => {
+  // Even a token this client issued earlier, given by the caller, is theirs:
+  // it is not replaced, and its refusal is not resent.
+  const { state, client, requests, get } = agent();
+  await get();
+  state.refuse = "Bearer gvt_1";
+  await expect(
+    client.account.login(
+      { identifier: "ada", password: "pw" },
+      { headers: { Authorization: "Bearer gvt_1" } },
+    ),
+  ).rejects.toBeInstanceOf(AuthenticationError);
+  const login = requests.filter((r) => r.url.endsWith("/auth/login"));
+  expect(login.map((r) => r.headers.get("Authorization"))).toEqual([
+    "Bearer gvt_1",
+  ]);
+  expect(state.tokens).toBe(1);
+});
+
 it("takes the secret from the environment over a key in the file", () => {
   const path = join(homedir(), ".grepvine/config.yaml");
   mkdirSync(join(homedir(), ".grepvine"));

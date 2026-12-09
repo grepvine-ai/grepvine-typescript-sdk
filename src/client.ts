@@ -14,7 +14,7 @@ import {
   mapError,
 } from "./errors.js";
 import { DeviceLogin, Documents, Indexes } from "./resources.js";
-import { RetryPolicy, retryingFetch } from "./retry.js";
+import { RetryPolicy, discard, retryingFetch } from "./retry.js";
 
 /**
  * Options of {@link GrepvineClient}. Every one is optional.
@@ -77,13 +77,9 @@ function agentToken(
 ) {
   const url = `${endpoint.replace(/\/v1$/, "")}/oauth/token`;
   let token = "";
-  // The headers of the latest tokens, to tell a request this client signed
-  // from one that carries a caller's own credentials.
-  const issued = new Set<string>();
-  const ours = (request: Request): boolean => {
-    const bearer = request.headers.get("Authorization");
-    return bearer === UNSIGNED || (bearer !== null && issued.has(bearer));
-  };
+  // The requests this client chose to sign with the agent token, so that a
+  // caller's own Authorization, whatever its value, is never taken for ours.
+  const signed = new WeakSet<Request>();
   // A token is renewed once less than three minutes (or, for a token of under
   // six minutes, half its lifetime) are left. Every attempt of a request, retries
   // included, asks again, so no attempt goes out with a token that ran out
@@ -106,7 +102,7 @@ function agentToken(
       response.type === "opaqueredirect" ||
       (response.status >= 300 && response.status < 400)
     ) {
-      await response.body?.cancel();
+      discard(response);
       throw new TransportError(
         "the token endpoint answered with a redirect, which is not followed so that the secret goes nowhere else; check the endpoint",
       );
@@ -146,11 +142,6 @@ function agentToken(
       });
     }
     token = fresh;
-    issued.add(`Bearer ${token}`);
-    for (const old of issued) {
-      if (issued.size <= 8) break;
-      issued.delete(old);
-    }
     renewAt = Date.now() + Math.max(lifetime - 180, lifetime / 2) * 1000;
     return token;
   };
@@ -160,13 +151,22 @@ function agentToken(
       : (pending ??= exchange().finally(() => (pending = undefined)));
   return {
     /**
-     * Whether `request`, as it is about to be sent, is one this client signs
-     * with the agent token: marked for it, or carrying one of its latest
-     * tokens. The exchange itself, a login session and a caller's own
-     * `Authorization` are not. Asked once per request; every attempt of a
-     * request that is ours is then signed, however many tokens later.
+     * Take a request the client authenticated with the agent token, still
+     * carrying the placeholder its auth callback set, as one to sign; whether
+     * it did. The exchange itself, a login session and a caller's own
+     * `Authorization` are not taken.
      */
-    owns: ours,
+    claim: (request: Request): boolean => {
+      if (request.headers.get("Authorization") !== UNSIGNED) return false;
+      signed.add(request);
+      return true;
+    },
+    /**
+     * Whether this client took `request` to sign. Asked once per request as
+     * it enters the retries; every attempt of a request that is ours is then
+     * signed, however many tokens later.
+     */
+    owns: (request: Request): boolean => signed.has(request),
     /**
      * Sign a request this client owns with the current token, renewing it
      * first when it is due. A cancelled request stops waiting for an exchange
@@ -352,7 +352,7 @@ export class GrepvineClient extends GrepvineApi {
 
     client.interceptors.request.use(async (request, opts) => {
       // Signed before any fetch, a fetch given to one call included.
-      if (agent?.owns(request)) await agent.sign(request, request.signal);
+      if (agent?.claim(request)) await agent.sign(request, request.signal);
       if (session.cookies.length) {
         request.headers.set("Cookie", session.cookies.join("; "));
       }
