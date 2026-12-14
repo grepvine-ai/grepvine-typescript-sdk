@@ -1041,7 +1041,7 @@ export type TransferOwnershipRequest = {
 };
 
 /**
- * Where an index is in its life. `creating`: not usable yet. `ready`: the only state that answers searches. `recreate_required`: answers nothing until it is deleted, created again and its documents written again. `deleting`: deletion is in progress. `delete_failed`: deletion did not finish and is retried.
+ * Where an index is in its life. `creating`: not usable yet. `ready`: the only state that answers searches. `recreate_required`: answers nothing until it is deleted and created again, or recreated by support, and its documents written again. `deleting`: deletion is in progress. `delete_failed`: deletion did not finish and is retried.
  */
 export type IndexState =
   "creating" | "ready" | "recreate_required" | "deleting" | "delete_failed";
@@ -1955,6 +1955,10 @@ export type ChangePasswordErrors = {
    * Authentication is required or failed.
    */
   401: Error;
+  /**
+   * The request is not permitted.
+   */
+  403: Error;
   /**
    * The request failed. A 429 carries Retry-After; the index is busy absorbing recent writes or is out of request capacity, and clients must slow down and retry after the interval. A 403 with code `organization_suspended` refuses every operation on a suspended organization's members, indexes, documents and searches; reading the organization itself still answers and reports `suspended`, and the client should contact support. A 413 with code `request_too_large` refuses a request body over its limit, which is 1 MiB, or 128 MiB for a batch of documents to store or delete; send fewer or smaller items.
    */
