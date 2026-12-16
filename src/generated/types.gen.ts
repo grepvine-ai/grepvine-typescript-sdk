@@ -1482,6 +1482,18 @@ export type QueryRequest = {
    * How many lines after each result to return with it, from the same document.
    */
   lines_after?: number;
+  /**
+   * What a page returns. `matches` (the default) returns every result. `documents` returns one result per matching document, its first, and is the cheapest way to find which documents match; `amount` then counts documents. `count` returns no results, only `count`: how many results and documents the page covered, grouped by `delimiter` when it is set. A count can take several pages on a large index: `total_results` and `total_documents` count every page so far, and are final once `has_next` is false.
+   */
+  output?: "matches" | "documents" | "count";
+  /**
+   * Search only the documents whose keys start with this prefix, compared byte for byte. At most 1,024 bytes.
+   */
+  prefix?: string;
+  /**
+   * With `output` `count`, count each matching document in the group named by its key through the first delimiter after `prefix`, or by its whole key when no delimiter follows, as `common_prefixes` fold keys in a document listing. A page then holds at most `amount` groups. Valid only with `count`.
+   */
+  delimiter?: string;
 };
 
 /**
@@ -1583,13 +1595,52 @@ export type ContextLine = {
  */
 export type QueryPage = {
   /**
-   * The results on this page, sorted by key, then line, then offset.
+   * The results on this page, sorted by key, then line, then offset. With `output` `documents`, the first result of each document; with `count`, empty.
    */
   results: Array<QueryResult>;
+  count?: QueryCount;
   /**
    * How to request the next page.
    */
   pagination: Pagination;
+};
+
+/**
+ * What a count covered. `results` and `documents` count this page; `total_results` and `total_documents` count this page and every page before it, so they are the final totals once `has_next` is false. When `has_next` is true the count is partial: continue with `page`. Groups count this page only, and a group can appear on several pages.
+ */
+export type QueryCount = {
+  /**
+   * The results counted by this page and every page before it.
+   */
+  total_results: number;
+  /**
+   * The documents counted by this page and every page before it.
+   */
+  total_documents: number;
+  /**
+   * The results a search with `output` `matches` would return: a match, or several matches that share lines.
+   */
+  results: number;
+  /**
+   * The documents with at least one result.
+   */
+  documents: number;
+  /**
+   * With a `delimiter`, the counts of each group in key order; empty without one.
+   */
+  groups: Array<QueryCountGroup>;
+};
+
+/**
+ * The counts of the documents in one group.
+ */
+export type QueryCountGroup = {
+  /**
+   * The key through the first delimiter after the request's `prefix`, standing for every document under it, or the whole key of a document with no delimiter there.
+   */
+  prefix: string;
+  results: number;
+  documents: number;
 };
 
 /**
@@ -3912,6 +3963,18 @@ export type QueryIndexData = {
      * How many lines after each result to return with it, from the same document.
      */
     lines_after?: number;
+    /**
+     * What a page returns. `matches` (the default) returns every result. `documents` returns one result per matching document, its first, and is the cheapest way to find which documents match; `amount` then counts documents. `count` returns no results, only `count`: how many results and documents the page covered, grouped by `delimiter` when it is set. A count can take several pages on a large index: `total_results` and `total_documents` count every page so far, and are final once `has_next` is false.
+     */
+    output?: "matches" | "documents" | "count";
+    /**
+     * Search only the documents whose keys start with this prefix, compared byte for byte. At most 1,024 bytes.
+     */
+    prefix?: string;
+    /**
+     * With `output` `count`, count each matching document in the group named by its key through the first delimiter after `prefix`, or by its whole key when no delimiter follows, as `common_prefixes` fold keys in a document listing. A page then holds at most `amount` groups. Valid only with `count`.
+     */
+    delimiter?: string;
   };
   path: {
     /**

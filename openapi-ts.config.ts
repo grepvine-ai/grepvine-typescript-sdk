@@ -33,7 +33,8 @@ const schemaRef = "#/components/schemas/";
 
 // Paged operations, as in the Python SDK: one that takes `page` becomes
 // `listPage` (its mapped name plus `Page`) and returns one page. When the
-// page holds only `results` and `pagination`, the mapped name, `list`, goes
+// page holds only `results` and `pagination` (a search page may also carry
+// `count`, which only `output: "count"` fills), the mapped name, `list`, goes
 // through every page; `item` is the `$ref` of its results. Keyed by the
 // generated class (`GrepvineApi.organizations.members`).
 const spec: Spec & {
@@ -68,7 +69,8 @@ for (const [path, item] of Object.entries(spec.paths)) {
       paged.set(["GrepvineApi", ...mapped.slice(0, -1)].join("."), {
         method: mapped.at(-1)!,
         item:
-          fields === "pagination,results"
+          fields === "pagination,results" ||
+          fields === "count,pagination,results"
             ? properties.results?.items?.$ref
             : undefined,
         required:

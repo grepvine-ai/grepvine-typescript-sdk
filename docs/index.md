@@ -259,6 +259,9 @@ Every paged list, and `search.query`, comes in two forms. `list` goes through
 every result of every page, requesting each page as the loop reaches it.
 `documents` has only `listPage`, since its pages also carry
 `common_prefixes`.
+`search.query` goes through the matches; to list only the matching documents or
+to count them, call `search.queryPage` with `output: "documents"` or
+`"count"`, which also take `prefix` and, for a count, `delimiter`.
 
 ```ts
 for await (const index of client.indexes.list({ organization: "my-org" })) {

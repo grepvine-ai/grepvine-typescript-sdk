@@ -293,6 +293,8 @@ export type {
   PutObjectsErrors,
   PutObjectsResponse,
   PutObjectsResponses,
+  QueryCount,
+  QueryCountGroup,
   QueryIndexData,
   QueryIndexError,
   QueryIndexErrors,

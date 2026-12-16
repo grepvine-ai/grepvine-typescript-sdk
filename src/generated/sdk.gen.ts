@@ -3023,7 +3023,7 @@ export class Search extends HeyApiClient {
   /**
    * Search an index
    *
-   * Searches every searchable document in the index for a regular expression or literal text, and returns each match with the lines it covers, sorted by key, then line, then offset. A metadata filter restricts the search to matching documents, and context lines can be returned around each result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more results follow.
+   * Searches every searchable document in the index for a regular expression or literal text, and returns each match with the lines it covers, sorted by key, then line, then offset. A metadata filter restricts the search to matching documents, and context lines can be returned around each result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to `documents` to list only the matching documents, or to `count` to count results and documents, grouped by key with `delimiter`; narrow any search to keys under `prefix`.
    */
   public queryPage<ThrowOnError extends boolean = true>(
     parameters: {
@@ -3039,6 +3039,9 @@ export class Search extends HeyApiClient {
       filter?: string;
       lines_before?: number;
       lines_after?: number;
+      output?: "matches" | "documents" | "count";
+      prefix?: string;
+      delimiter?: string;
     },
     options?: Options<never, ThrowOnError>,
   ): RequestResult<
@@ -3064,6 +3067,9 @@ export class Search extends HeyApiClient {
             { in: "body", key: "filter" },
             { in: "body", key: "lines_before" },
             { in: "body", key: "lines_after" },
+            { in: "body", key: "output" },
+            { in: "body", key: "prefix" },
+            { in: "body", key: "delimiter" },
           ],
         },
       ],
