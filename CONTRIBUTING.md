@@ -28,7 +28,7 @@ repository.
 | `src/config.ts`        | `Settings`, resolved like `gv`: option, environment variable, configuration file, default.                           |
 | `src/retry.ts`         | `RetryPolicy` and the retrying `fetch`.                                                                              |
 | `src/paginate.ts`      | `paginate`.                                                                                                          |
-| `src/resources.ts`     | `Indexes`, `Documents` and `DeviceLogin`: the generated classes plus their helpers.                                  |
+| `src/resources.ts`     | `Indexes`, `Documents`, `Search` and `DeviceLogin`: the generated classes plus their helpers.                        |
 | `src/errors.ts`        | The error hierarchy and status mapping.                                                                              |
 | `tests`                | Vitest suites against a fake `fetch` (`tests/fake.ts`), and optional live tests.                                     |
 | `docs`                 | The TypeDoc guide page (`docs/index.md`) and theme (`docs/theme`).                                                   |
@@ -51,11 +51,11 @@ repository.
 - Hand-written code is limited to what a generator cannot express: the client
   options and their resolution like `gv`, bearer authentication, the agent
   secret exchange and the login session, retries with stable
-  idempotency keys, typed errors, `paginate`, and three helpers on the
+  idempotency keys, typed errors, `paginate`, and four helpers on the
   resources they belong to (`indexes.waitUntilReady`,
-  `deviceLogin.authorize`, `documents.putMany`). Anything else a caller needs
+  `deviceLogin.authorize`, `documents.putMany`, `search.count`). Anything else a caller needs
   is a generated method. Helper names match the Python SDK (`paginate`,
-  `wait_until_ready`, `authorize`, `put_many`).
+  `wait_until_ready`, `authorize`, `put_many`, `count`).
 - The generator configuration presents the spec to the generator without
   changing `spec/openapi.json`: request bodies are inlined so their fields
   become method parameters, the CSRF header is left to the client, and

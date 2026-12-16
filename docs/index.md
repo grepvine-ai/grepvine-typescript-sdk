@@ -178,6 +178,42 @@ metadata, such as
 `documents.putMany` records `path` and `size` metadata on every document it
 stores, so filters on those fields work without extra effort.
 
+### Counting and listing matching documents
+
+`search.count` counts what a search matches without returning the matches. It
+covers the whole search, however many requests that takes:
+
+```ts
+const { total_results, total_documents, groups } = await client.search.count({
+  ...where,
+  pattern: "TODO",
+  prefix: "src/", // only keys under src/
+  delimiter: "/", // one group per folder under the prefix
+});
+console.log(`${total_results} results in ${total_documents} documents`);
+for (const group of groups) {
+  console.log(`${group.prefix}: ${group.results} in ${group.documents}`);
+}
+```
+
+Without a `delimiter`, `groups` is empty. To find which documents match, ask
+`search.query` for one result per document, the cheapest search that returns
+results:
+
+```ts
+for await (const hit of client.search.query({
+  ...where,
+  pattern: "TODO",
+  output: "documents",
+})) {
+  console.log(hit.key);
+}
+```
+
+`search.queryPage` with `output: "count"` returns one page of a count: its
+`total_results` and `total_documents` are final only when
+`pagination.has_next` is false, and its `groups` cover that page alone.
+
 ## Documents
 
 ```ts
@@ -259,9 +295,8 @@ Every paged list, and `search.query`, comes in two forms. `list` goes through
 every result of every page, requesting each page as the loop reaches it.
 `documents` has only `listPage`, since its pages also carry
 `common_prefixes`.
-`search.query` goes through the matches; to list only the matching documents or
-to count them, call `search.queryPage` with `output: "documents"` or
-`"count"`, which also take `prefix` and, for a count, `delimiter`.
+`search.query` goes through matches or, with `output: "documents"`, matching
+documents; `search.count` counts them.
 
 ```ts
 for await (const index of client.indexes.list({ organization: "my-org" })) {

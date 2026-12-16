@@ -2,6 +2,7 @@ import {
   DeviceLogin as DeviceLoginOperations,
   Documents as DocumentOperations,
   Indexes as IndexOperations,
+  Search as SearchOperations,
 } from "./generated/sdk.gen.js";
 import type {
   DeviceAuthorization,
@@ -12,6 +13,9 @@ import type {
   MutationResult,
   Permission,
   PutObjectRecord,
+  QueryCount,
+  QueryCountGroup,
+  QueryResult,
 } from "./generated/types.gen.js";
 import {
   APIError,
@@ -19,6 +23,7 @@ import {
   PartialBatchError,
   PreconditionFailedError,
 } from "./errors.js";
+import type { ListParameters } from "./paginate.js";
 import { sleep } from "./retry.js";
 
 /**
@@ -290,6 +295,97 @@ export class Documents extends DocumentOperations {
       if (!(error instanceof PreconditionFailedError)) throw error;
       const { code, reason, message } = error;
       return { key: document.key, error: { code, reason, error: message } };
+    }
+  }
+}
+
+/**
+ * Searching an index, reached as `client.search`.
+ *
+ * @category Search
+ */
+export class Search extends SearchOperations {
+  /**
+   * Every result, page after page, requested as the loop reaches each page:
+   * every match, or with `output: "documents"` the first match of each
+   * matching document.
+   *
+   * `queryPage` returns one page; {@link Search.count} counts instead.
+   *
+   * ```ts
+   * for await (const hit of client.search.query({ organization: "acme", index: "docs", pattern: "TODO" })) {
+   *   console.log(`${hit.key}:${hit.line_number}: ${hit.text}`);
+   * }
+   * ```
+   */
+  override query(
+    parameters: Omit<ListParameters<Search["queryPage"]>, "output"> & {
+      output?: "matches" | "documents";
+    },
+    options?: { signal?: AbortSignal },
+  ): AsyncGenerator<QueryResult, void, undefined> {
+    return super.query(parameters, options);
+  }
+
+  /**
+   * Count what a search matches without returning the matches: the results
+   * and the documents holding them, over the whole index or the keys under
+   * `prefix`.
+   *
+   * With a `delimiter`, `groups` also counts each group of keys, such as
+   * each folder under `prefix` with `"/"`, in key order. The count covers
+   * every page of the search: `results` and `documents` equal
+   * `total_results` and `total_documents`, and each group appears once. All
+   * groups are held in memory; narrow a very large grouping with `prefix`.
+   *
+   * ```ts
+   * const { total_results, total_documents, groups } = await client.search.count({
+   *   organization: "acme",
+   *   index: "docs",
+   *   pattern: "TODO",
+   *   prefix: "src/",
+   *   delimiter: "/",
+   * });
+   * ```
+   */
+  async count(
+    parameters: Omit<
+      ListParameters<Search["queryPage"]>,
+      "output" | "lines_before" | "lines_after"
+    >,
+    options?: { signal?: AbortSignal },
+  ): Promise<QueryCount> {
+    const groups = new Map<string, QueryCountGroup>();
+    let page: string | undefined;
+    while (true) {
+      const { count, pagination } = await this.queryPage(
+        { ...parameters, output: "count", ...(page && { page }) },
+        options,
+      );
+      if (!count) {
+        throw new GrepvineError(
+          "the service answered a count request without a count",
+        );
+      }
+      for (const group of count.groups) {
+        const seen = groups.get(group.prefix);
+        if (seen) {
+          seen.results += group.results;
+          seen.documents += group.documents;
+        } else {
+          groups.set(group.prefix, { ...group });
+        }
+      }
+      if (!pagination.has_next) {
+        return {
+          total_results: count.total_results,
+          total_documents: count.total_documents,
+          results: count.total_results,
+          documents: count.total_documents,
+          groups: [...groups.values()],
+        };
+      }
+      page = pagination.next_page_id;
     }
   }
 }

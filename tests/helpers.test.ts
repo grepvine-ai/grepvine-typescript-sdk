@@ -19,6 +19,113 @@ const collect = async <T>(items: AsyncIterable<T>) => {
   return out;
 };
 
+describe("search.count", () => {
+  const where = { organization: "acme", index: "docs" };
+  const counted = (
+    totals: [number, number],
+    groups: [string, number, number][],
+    next = "",
+  ) => ({
+    ...page([], next),
+    count: {
+      total_results: totals[0],
+      total_documents: totals[1],
+      results: groups.reduce((sum, group) => sum + group[1], 0),
+      documents: groups.reduce((sum, group) => sum + group[2], 0),
+      groups: groups.map(([prefix, results, documents]) => ({
+        prefix,
+        results,
+        documents,
+      })),
+    },
+  });
+
+  it("follows every page and merges a group that spans pages", async () => {
+    const { client, requests } = fakeClient(
+      sequence(
+        json(
+          counted(
+            [5, 3],
+            [
+              ["src/a/", 2, 1],
+              ["src/b/", 3, 2],
+            ],
+            "p2",
+          ),
+        ),
+        json(counted([5, 3], [], "p3")),
+        json(
+          counted(
+            [9, 5],
+            [
+              ["src/b/", 1, 1],
+              ["src/c/", 3, 1],
+            ],
+          ),
+        ),
+      ),
+    );
+    const count = await client.search.count({
+      ...where,
+      pattern: "x",
+      prefix: "src/",
+      delimiter: "/",
+      amount: 2,
+    });
+    expect(count).toEqual({
+      total_results: 9,
+      total_documents: 5,
+      results: 9,
+      documents: 5,
+      groups: [
+        { prefix: "src/a/", results: 2, documents: 1 },
+        { prefix: "src/b/", results: 4, documents: 3 },
+        { prefix: "src/c/", results: 3, documents: 1 },
+      ],
+    });
+    const pages = requests.map((r) => new URL(r.url).searchParams);
+    expect(pages.map((p) => p.get("page"))).toEqual([null, "p2", "p3"]);
+    expect(pages.every((p) => p.get("amount") === "2")).toBe(true);
+    for (const request of requests) {
+      expect(await request.json()).toEqual({
+        pattern: "x",
+        output: "count",
+        prefix: "src/",
+        delimiter: "/",
+      });
+    }
+  });
+
+  it("rejects an answer without a count", async () => {
+    const { client } = fakeClient(() => json(page([])));
+    await expect(
+      client.search.count({ ...where, pattern: "x" }),
+    ).rejects.toBeInstanceOf(GrepvineError);
+  });
+
+  it("stops when aborted", async () => {
+    const controller = new AbortController();
+    const { client, requests } = fakeClient(() => {
+      controller.abort();
+      return json(counted([1, 1], [], "p2"));
+    });
+    await expect(
+      client.search.count(
+        { ...where, pattern: "x" },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is the only way to count: query takes matches or documents", () => {
+    const { client } = fakeClient(() => json(page([])));
+    client.search.query({ ...where, pattern: "x", output: "documents" });
+    // @ts-expect-error counting is `search.count`
+    client.search.query({ ...where, pattern: "x", output: "count" });
+  });
+});
+
 describe("paged lists", () => {
   it("follows next_page_id through empty pages", async () => {
     const { client, requests } = fakeClient(
