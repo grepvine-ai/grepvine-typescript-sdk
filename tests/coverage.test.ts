@@ -24,8 +24,9 @@ const spec = JSON.parse(readFileSync("spec/openapi.json", "utf8")) as {
   components: { schemas: Record<string, { properties?: object }> };
 };
 // As in the Python SDK, an operation that takes `page` is paged: `…Page`
-// returns one page. When the page holds only `results` and `pagination`, the
-// mapped method itself goes through every page.
+// returns one page. When the page holds only `results` and `pagination` (a
+// search page may also carry `count`), the mapped method itself goes through
+// every page.
 const pageFields = (operation: Operation) => {
   const ref =
     operation.responses["200"]?.content?.["application/json"]?.schema.$ref;
@@ -44,7 +45,9 @@ const routes = Object.entries(spec.paths).flatMap(([path, item]) =>
     paged: takesPage(operation),
     iterated:
       takesPage(operation) &&
-      pageFields(operation).join() === "pagination,results",
+      ["pagination,results", "count,pagination,results"].includes(
+        pageFields(operation).join(),
+      ),
     path,
     method: method.toUpperCase(),
     operationId: operation.operationId,

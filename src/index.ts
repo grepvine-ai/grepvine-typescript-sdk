@@ -8,7 +8,6 @@ export {
   Managers,
   Members,
   Organizations,
-  Search,
   Secrets,
   type Options,
 } from "./generated/sdk.gen.js";
@@ -16,6 +15,7 @@ export {
   DeviceLogin,
   Documents,
   Indexes,
+  Search,
   type DocumentInput,
 } from "./resources.js";
 export {

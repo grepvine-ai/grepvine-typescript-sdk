@@ -13,7 +13,7 @@ import {
   TransportError,
   mapError,
 } from "./errors.js";
-import { DeviceLogin, Documents, Indexes } from "./resources.js";
+import { DeviceLogin, Documents, Indexes, Search } from "./resources.js";
 import {
   RetryPolicy,
   type SendOptions,
@@ -347,6 +347,7 @@ export class GrepvineClient extends GrepvineApi {
   #indexes?: Indexes;
   #documents?: Documents;
   #deviceLogin?: DeviceLogin;
+  #search?: Search;
 
   constructor(options: GrepvineClientOptions = {}) {
     const settings = resolve(
@@ -513,6 +514,11 @@ export class GrepvineClient extends GrepvineApi {
   /** The documents of an index. */
   override get documents(): Documents {
     return (this.#documents ??= new Documents({ client: this.client }));
+  }
+
+  /** Searching an index. */
+  override get search(): Search {
+    return (this.#search ??= new Search({ client: this.client }));
   }
 
   /** Logging in devices by approval. */
