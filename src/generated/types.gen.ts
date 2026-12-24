@@ -1075,6 +1075,10 @@ export type IndexSummary = {
    */
   tags: IndexTags;
   /**
+   * Whether the lines of a document stored in this index are read as records, unless the write says otherwise.
+   */
+  records: Records;
+  /**
    * Where the index is in its life. Only a `ready` index answers searches.
    */
   state: IndexState;
@@ -1140,6 +1144,10 @@ export type CreateIndexRequest = {
    * Key/value labels for the index, at most 64. Optional.
    */
   tags?: IndexTags;
+  /**
+   * Whether the lines of a document stored in this index are read as records, unless the write says otherwise. Optional; `off` when left out.
+   */
+  records?: Records;
 };
 
 /**
@@ -1154,6 +1162,10 @@ export type UpdateIndexRequest = {
    * Tags to set, by key, and tags to remove, given as null. Other tags are unchanged.
    */
   tags?: IndexTagChanges;
+  /**
+   * Whether the lines of a document stored from now on are read as records, unless the write says otherwise. Documents already stored keep what they were stored with.
+   */
+  records?: Records;
 };
 
 /**
@@ -1303,6 +1315,10 @@ export type PutDocumentForm = {
    */
   content: Blob | File;
   search_from?: SearchFrom;
+  /**
+   * Whether this document's lines are read as records. Optional; the index's `records` when left out.
+   */
+  records?: Records;
 };
 
 /**
@@ -1330,6 +1346,10 @@ export type PutObjectRecord = {
    */
   if_none_match?: "*";
   search_from?: SearchFrom;
+  /**
+   * Whether this document's lines are read as records. Optional; the index's `records` when left out.
+   */
+  records?: Records;
 };
 
 /**
@@ -1341,6 +1361,20 @@ export type PutObjectRecord = {
  *
  */
 export type SearchFrom = "start" | "frontmatter";
+
+/**
+ * Whether a document's lines are read as records, which a search can select by their fields with
+ * `record_filter`. A record is a line that is one JSON object, with no number beyond the range of a 64-bit float. `auto` reads the records of
+ * a document named `.jsonl` or `.ndjson`, or of one where at least half of the first 200 non-blank
+ * lines that end within 64 KiB of where its search starts are records, and no line of any other document, so prose or code that quotes a JSON line is
+ * not read. `on` reads every line that is a record, whatever the rest of the document holds. `off`
+ * reads none: a search with `record_filter` never returns a line of the document, and
+ * storing it does not pay for reading its fields. Either way the document is stored unchanged and a
+ * text search reads every line. It is applied when the document is stored; changing an index's
+ * `records` does not change the documents already in it.
+ *
+ */
+export type Records = "auto" | "on" | "off";
 
 /**
  * One document of a batch to delete.
@@ -1475,6 +1509,11 @@ export type QueryRequest = {
    */
   filter?: string;
   /**
+   * Match only lines that are records and whose fields match this expression, such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object, as each line of a JSONL document does; its fields are the object's values by path, such as `user.email`, and a field of an array matches when any element does. The expression uses the syntax of `filter`, with a field name in double quotes when it is not a plain name, as in `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines within them. A document stored with `records` `off`, the default of an index, has no records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined with `multiline`.
+   */
+  record_filter?: string;
+  select?: Select;
+  /**
    * How many lines before each result to return with it, from the same document.
    */
   lines_before?: number;
@@ -1570,6 +1609,37 @@ export type QueryResult = {
    * The requested lines after the result, in document order, starting at the line just below its last line. Fewer are returned at the end of the document, and the field is omitted when there are none.
    */
   lines_after?: Array<ContextLine>;
+  selected?: Selected;
+};
+
+/**
+ * Which parts of each result to return. Without it a result has its text. With it a result has only the parts named here, besides its key, revision, position, matches and context lines, which are always returned. It never changes which results a search finds, so `count` is the same with it.
+ */
+export type Select = {
+  /**
+   * Whether to return the text of the lines the result covers, in `text`. When false `text` is empty.
+   */
+  text?: boolean;
+  /**
+   * The fields to return, in `selected.record`, of a result that is one line holding one JSON object, such as `["ts", "http.status"]`. A field is named by its path, as in `record_filter` but always without quotes: `user.email`, `@timestamp`. It works whatever the `records` setting of the document. A result that is not such a line, or has none of the fields, is still returned; use `record_filter` to find only records.
+   */
+  record?: Array<string>;
+};
+
+/**
+ * The parts of a result that the query's `select` named, by where they come from. Present only when the query has a `select`.
+ */
+export type Selected = {
+  /**
+   * The fields named in `select.record`, by path. Present only when the query names any. A value is the line's own, whole when it is an object or an array, and null when it is null; a field the line does not have is left out. A path that leads through an array, such as `items.sku` where `items` is an array of objects, gives an array of the values found.
+   */
+  record?: {
+    [key: string]: unknown;
+  };
+  /**
+   * Whether fields the line has were left out of `record`, because their values did not fit in 64 KiB in all. They are taken in the order of `select.record`. Present only with `record`.
+   */
+  record_truncated?: boolean;
 };
 
 /**
@@ -3430,6 +3500,10 @@ export type CreateIndexData = {
      * Key/value labels for the index, at most 64. Optional.
      */
     tags?: IndexTags;
+    /**
+     * Whether the lines of a document stored in this index are read as records, unless the write says otherwise. Optional; `off` when left out.
+     */
+    records?: Records;
   };
   path: {
     /**
@@ -3551,6 +3625,10 @@ export type UpdateIndexData = {
      * Tags to set, by key, and tags to remove, given as null. Other tags are unchanged.
      */
     tags?: IndexTagChanges;
+    /**
+     * Whether the lines of a document stored from now on are read as records, unless the write says otherwise. Documents already stored keep what they were stored with.
+     */
+    records?: Records;
   };
   path: {
     /**
@@ -3659,6 +3737,10 @@ export type PutDocumentData = {
      */
     content: Blob | File;
     search_from?: SearchFrom;
+    /**
+     * Whether this document's lines are read as records. Optional; the index's `records` when left out.
+     */
+    records?: Records;
   };
   headers?: {
     /**
@@ -3955,6 +4037,11 @@ export type QueryIndexData = {
      * Search only the documents whose metadata matches this expression, such as `path STARTSWITH 'src/' AND size < 1048576`. At most 8,192 characters. Omit it to search every document.
      */
     filter?: string;
+    /**
+     * Match only lines that are records and whose fields match this expression, such as `level = 'error' AND status >= 500`. A record is a line that holds one JSON object, as each line of a JSONL document does; its fields are the object's values by path, such as `user.email`, and a field of an array matches when any element does. The expression uses the syntax of `filter`, with a field name in double quotes when it is not a plain name, as in `"@timestamp"`. `filter` chooses the documents to search and `record_filter` the lines within them. A document stored with `records` `off`, the default of an index, has no records. An empty expression is the same as none. At most 8,192 bytes. It cannot be combined with `multiline`.
+     */
+    record_filter?: string;
+    select?: Select;
     /**
      * How many lines before each result to return with it, from the same document.
      */

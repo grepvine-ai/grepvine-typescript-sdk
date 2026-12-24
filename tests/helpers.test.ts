@@ -96,6 +96,13 @@ describe("search.count", () => {
     }
   });
 
+  it("counts records", async () => {
+    const { client, requests } = fakeClient(() => json(counted([2, 1], [])));
+    const search = { pattern: "", record_filter: "status >= 500" };
+    await client.search.count({ ...where, ...search });
+    expect(await requests[0].json()).toEqual({ ...search, output: "count" });
+  });
+
   it("rejects an answer without a count", async () => {
     const { client } = fakeClient(() => json(page([])));
     await expect(
@@ -384,6 +391,22 @@ describe("documents.putMany", () => {
     expect(b).toMatchObject({ content: "bytes", if_match: "r0" });
     expect(c).toMatchObject({ if_none_match: "*" });
     expect(c.metadata?.size).toEqual({ type: "integer", value: 1 });
+  });
+
+  it("sends a document's records setting, batched or on its own", async () => {
+    const { client, requests } = fakeClient(store);
+    await client.documents.putMany({
+      ...where,
+      documents: [
+        { key: "a.log", content: "{}", records: "on" },
+        { key: "b.log", content: "{}" },
+        { key: "c.log", content: new Blob(["{}"]), records: "auto" },
+      ],
+    });
+    const [a, b] = await records(requests[0]);
+    expect(a.records).toBe("on");
+    expect(b).not.toHaveProperty("records");
+    expect((await requests[1].formData()).get("records")).toBe("auto");
   });
 
   it("splits batches at 2,048 documents and 16 MiB", async () => {
