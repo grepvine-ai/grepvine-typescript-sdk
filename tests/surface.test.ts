@@ -61,6 +61,7 @@ it("keeps the API's names for models and operation types", () => {
     canonical_id: "i",
     description: "",
     tags: {},
+    records: "off",
     state: "ready",
     document_count: 0,
     content_bytes: 0,

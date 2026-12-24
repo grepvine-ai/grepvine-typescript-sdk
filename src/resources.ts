@@ -16,6 +16,7 @@ import type {
   QueryCount,
   QueryCountGroup,
   QueryResult,
+  Records,
 } from "./generated/types.gen.js";
 import {
   APIError,
@@ -98,6 +99,11 @@ export interface DocumentInput {
   ifMatch?: string;
   /** Store the document only if it does not exist. */
   ifNoneMatch?: boolean;
+  /**
+   * Whether the document's lines are read as JSON records, for searches with
+   * `record_filter`. The index's own `records` when left out.
+   */
+  records?: Records;
 }
 
 const MAX_BATCH_RECORDS = 2048;
@@ -177,6 +183,7 @@ function plan(documents: Iterable<DocumentInput>): Step[] {
       metadata: documentMetadata(document, size),
       ...(document.ifMatch !== undefined && { if_match: document.ifMatch }),
       ...(document.ifNoneMatch && { if_none_match: "*" as const }),
+      ...(document.records !== undefined && { records: document.records }),
     });
     bytes += size;
   }
@@ -288,6 +295,7 @@ export class Documents extends DocumentOperations {
           key: document.key,
           content,
           metadata: documentMetadata(document, content.size),
+          ...(document.records !== undefined && { records: document.records }),
         },
         { signal },
       );

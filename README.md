@@ -216,6 +216,31 @@ for await (const hit of client.search.query({
 `total_results` and `total_documents` are final only when
 `pagination.has_next` is false, and its `groups` cover that page alone.
 
+### Searching JSON records
+
+In a JSONL document, each line that is one JSON object is a record, and a
+search can select records by their fields. Reading them is off by default: turn
+it on for an index with `records`, or for one document with the same option of
+`putMany` or `put`. `"auto"` reads documents named `.jsonl` or `.ndjson` and
+those that open with mostly JSON lines, and `"on"` reads every document.
+Documents already stored keep their setting until they are stored again.
+
+```ts
+await client.indexes.update({ ...where, records: "auto" });
+
+for await (const hit of client.search.query({
+  ...where,
+  pattern: "", // every record; a pattern narrows them further
+  record_filter: "level = 'error' AND status >= 500",
+})) {
+  console.log(`${hit.key}:${hit.line_number}: ${hit.text}`);
+}
+```
+
+`record_filter` has the syntax of `filter`: `filter` chooses documents, and
+`record_filter` the lines within them. `search.count` takes it too. It cannot
+be combined with `multiline`.
+
 ## Documents
 
 ```ts

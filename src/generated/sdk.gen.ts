@@ -111,6 +111,7 @@ import type {
   QueryIndexErrors,
   QueryIndexResponses,
   QueryResult,
+  Records,
   RegisterUserErrors,
   RegisterUserResponses,
   RemoveAgentManagerErrors,
@@ -124,6 +125,7 @@ import type {
   RevokeConnectionErrors,
   RevokeConnectionResponses,
   SearchFrom,
+  Select,
   StartDeviceAuthorizationErrors,
   StartDeviceAuthorizationResponses,
   TransferOrganizationOwnershipErrors,
@@ -2343,6 +2345,7 @@ export class Indexes extends HeyApiClient {
       name: IndexName;
       description?: IndexDescription;
       tags?: IndexTags;
+      records?: Records;
     },
     options?: Options<never, ThrowOnError>,
   ): RequestResult<
@@ -2360,6 +2363,7 @@ export class Indexes extends HeyApiClient {
             { in: "body", key: "name" },
             { in: "body", key: "description" },
             { in: "body", key: "tags" },
+            { in: "body", key: "records" },
           ],
         },
       ],
@@ -2513,7 +2517,7 @@ export class Indexes extends HeyApiClient {
   /**
    * Update an index
    *
-   * Changes the index's description or tags. A field absent from the request is left as it is. The name is immutable.
+   * Changes the index's description, tags or `records`. A field absent from the request is left as it is. The name is immutable.
    */
   public update<ThrowOnError extends boolean = true>(
     parameters: {
@@ -2521,6 +2525,7 @@ export class Indexes extends HeyApiClient {
       index: IndexName;
       description?: IndexDescription;
       tags?: IndexTagChanges;
+      records?: Records;
     },
     options?: Options<never, ThrowOnError>,
   ): RequestResult<
@@ -2538,6 +2543,7 @@ export class Indexes extends HeyApiClient {
             { in: "path", key: "index" },
             { in: "body", key: "description" },
             { in: "body", key: "tags" },
+            { in: "body", key: "records" },
           ],
         },
       ],
@@ -2665,6 +2671,7 @@ export class Documents extends HeyApiClient {
       metadata?: Metadata;
       content: Blob | File;
       search_from?: SearchFrom;
+      records?: Records;
     },
     options?: Options<never, ThrowOnError>,
   ): RequestResult<
@@ -2687,6 +2694,7 @@ export class Documents extends HeyApiClient {
             { in: "body", key: "metadata" },
             { in: "body", key: "content" },
             { in: "body", key: "search_from" },
+            { in: "body", key: "records" },
           ],
         },
       ],
@@ -3023,7 +3031,7 @@ export class Search extends HeyApiClient {
   /**
    * Search an index
    *
-   * Searches every searchable document in the index for a regular expression or literal text, and returns each match with the lines it covers, sorted by key, then line, then offset. A metadata filter restricts the search to matching documents, and context lines can be returned around each result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or `invalid_filter`. Continue with `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to `documents` to list only the matching documents, or to `count` to count results and documents, grouped by key with `delimiter`; narrow any search to keys under `prefix`.
+   * Searches every searchable document in the index for a regular expression or literal text, and returns each match with the lines it covers, sorted by key, then line, then offset. A metadata filter restricts the search to matching documents, and context lines can be returned around each result. A pattern or filter that doesn't parse is rejected with 400 and code `invalid_pattern` or `invalid_filter`. With `record_filter` the search is over records, the lines that hold one JSON object each, and selects them by their fields; one that doesn't parse is rejected with 400 and code `invalid_record_filter`, and one with `multiline` with `invalid_query`. `select` says which parts of each result to return, with any kind of search and without changing which results there are; one that isn't valid is rejected with 400 and code `invalid_select`. Continue with `page` while `has_next` is true: a page can be empty while more results follow. Set `output` to `documents` to list only the matching documents, or to `count` to count results and documents, grouped by key with `delimiter`; narrow any search to keys under `prefix`.
    */
   public queryPage<ThrowOnError extends boolean = true>(
     parameters: {
@@ -3037,6 +3045,8 @@ export class Search extends HeyApiClient {
       whole_word?: boolean;
       multiline?: boolean;
       filter?: string;
+      record_filter?: string;
+      select?: Select;
       lines_before?: number;
       lines_after?: number;
       output?: "matches" | "documents" | "count";
@@ -3065,6 +3075,8 @@ export class Search extends HeyApiClient {
             { in: "body", key: "whole_word" },
             { in: "body", key: "multiline" },
             { in: "body", key: "filter" },
+            { in: "body", key: "record_filter" },
+            { in: "body", key: "select" },
             { in: "body", key: "lines_before" },
             { in: "body", key: "lines_after" },
             { in: "body", key: "output" },
